@@ -1,3 +1,4 @@
+const { isDeepStrictEqual } = require('node:util');
 const Convenio = require('../convenios/convenio.model.js');
 const { CAPACIDADES_TISS, ConcessaoTiss, ConvenioOperadora, OperadoraTiss } = require('./tiss.models.js');
 
@@ -61,8 +62,9 @@ async function verificarIndicesUnicos(model) {
   }
 
   const exigidos = model.schema.indexes().filter(([, config]) => config.unique);
-  const disponiveis = exigidos.every(([key]) => indices.some(index =>
-    index.unique === true && !index.sparse && !index.partialFilterExpression &&
+  const disponiveis = exigidos.every(([key, config]) => indices.some(index =>
+    index.unique === true && !index.sparse &&
+    isDeepStrictEqual(index.partialFilterExpression, config.partialFilterExpression) &&
     JSON.stringify(index.key) === JSON.stringify(key)
   ));
   if (!disponiveis) {
@@ -111,4 +113,4 @@ async function criarVinculo({ clinicaId, usuarioId }, { convenioId, operadoraId,
   }
 }
 
-module.exports = { ErroTiss, obterCapacidades, listarOperadoras, consultarVinculo, criarVinculo };
+module.exports = { ErroTiss, verificarIndicesUnicos, obterCapacidades, listarOperadoras, consultarVinculo, criarVinculo };

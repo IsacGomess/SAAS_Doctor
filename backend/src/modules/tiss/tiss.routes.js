@@ -5,6 +5,7 @@ const { authenticateToken } = require('../../middlewares/auth.js');
 const requireActiveSubscription = require('../../middlewares/requireActiveSubscription.js');
 const { validateOrigin, doubleCsrfProtection } = require('../../middlewares/csrf.js');
 const { CAPACIDADES_TISS } = require('./tiss.models.js');
+const criarRotasConfiguracao = require('./tiss.config.routes.js');
 const { ErroTiss, obterCapacidades, listarOperadoras, consultarVinculo, criarVinculo } = require('./tiss.service.js');
 
 const objectId = z.string().regex(/^[a-fA-F0-9]{24}$/).transform(value => value.toLowerCase());
@@ -85,6 +86,8 @@ function createTissRoutes({ enabled = () => process.env.TISS_ENABLED === 'true' 
 
     res.status(criado ? 201 : 200).json({ success: true, data: dados });
   });
+
+  routes.use(criarRotasConfiguracao(exigirConfiguracao));
 
   routes.use((error, req, res, next) => {
     if (res.headersSent) return next(error);

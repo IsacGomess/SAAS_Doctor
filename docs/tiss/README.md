@@ -1,6 +1,6 @@
-# MED1 · Fundação do faturamento TISS
+# MED1 · Faturamento TISS
 
-Em 27/11/2026, a fundação local foi implementada em `feature/tiss-fundacao` a partir de `0cf461e`, no worktree `SAAS_Doctor-tiss`. O checkout original `faturamento` preserva suas alterações locais.
+O checkout original do MED1 na branch `faturamento` contém a fundação (`f22f4f1`) e a etapa de configuração contratual. O módulo permanece desativado por padrão.
 
 ## Ponto de retomada
 
@@ -14,34 +14,39 @@ O acervo original está em `Documents/ChatGPT/Med1pe DEV/plans/med1-tiss/`. Ele 
 | Área | Arquivos e comportamento |
 | --- | --- |
 | Montagem | `backend/src/server.js` registra `/api/tiss` no Express existente, desativado por padrão. |
-| Dados | `backend/src/modules/tiss/tiss.models.js` define catálogo ANS, concessões, vínculos, entidades faturadoras, unidades executantes, revisões de contrato e coberturas. |
-| Serviço e API | `tiss.service.js` e `tiss.routes.js` expõem contexto, catálogo e consulta/criação de vínculo fiscal. Escopo clínico da sessão, assinatura, capacidades, Origin/CSRF, índices e autoria fazem parte do fluxo. |
-| Testes | `backend/tests/tissModels.test.js` e `backend/tests/tissRoutes.test.js` cobrem validações de schema e o router com HTTP em memória e persistência simulada. |
+| Dados | `tiss.models.js` mantém catálogo ANS, concessões e vínculos. Entidades, unidades, contratos e coberturas registram autoria na criação. Contratos e coberturas mantêm revisões por clínica. |
+| Serviço e API | `tiss.config.routes.js` e `tiss.config.service.js` expõem cadastros, histórico, consulta por data, regras, valores em centavos e termos TUSS. As rotas usam a sessão, assinatura, RBAC e proteção Origin/CSRF da fundação. |
+| Catálogo TUSS | `backend/scripts/preparar-tuss22.py` verifica o SHA-256 do ZIP oficial da edição `202609` e normaliza a tabela 22 para os schemas de catálogos e termos. |
+| Testes | `tissModels.test.js` e `tissRoutes.test.js` exercitam schemas e Express em processo. `tissMongo.test.js` prepara a verificação em uma instância MongoDB descartável. |
 | Continuidade | `docs/tiss/` registra a entrega, a pesquisa e os contratos. |
 
-O catálogo está preparado para registros de qualquer operadora identificada pelo registro ANS. As cargas oficiais e as operações de contratos, tarifas, coberturas e autorizações são próximas etapas. A fundação mantém a emissão bloqueada até a implementação do fluxo fiscal, do motor versionado, das regras de negócio e da homologação.
+O catálogo ANS aceita qualquer operadora identificada pelo registro. A preparação TUSS desta etapa cobre a tabela 22. A publicação controlada dos catálogos e a homologação das regras, autorizações e emissão seguem pendentes.
 
 ## Verificação local
 
-- TDD iniciou no commit `412a864`. Os dois arquivos de testes falharam na fase inicial porque modelos e router ainda não existiam. Após a implementação e a revisão, os 22 testes da fundação e os 56 testes preexistentes do backend passaram.
-- A suíte rodou com Node.js `24.15.0`, ambiente limpo, credenciais sintéticas de SDK usadas pelos testes e sem URI de banco. Os testes do router exercitam Express, JWT, Origin e CSRF em processo, com modelos simulados. A corrida testa duas leituras iniciais simultâneas e uma falha de unicidade, seguida de recuperação do resultado idempotente.
-- Cobertura de linhas dos arquivos TISS de `97,72%`, ramos de `91,30%` e funções de `100%`. A validação de persistência dos índices em um MongoDB isolado fica para a etapa seguinte.
-- O build Vite passou. O lint do frontend apresentou 32 erros e 3 avisos da linha de base. O diff de frontend nesta etapa é vazio. O projeto não tem script de typecheck.
-- A revisão independente verificou escopo e capacidades, revogação ambígua, unicidade, paginação e concorrência. O estado dos convênios precisa ser revalidado na preparação da cobrança.
+- Passaram 87 testes do backend e 4 testes do frontend. A suíte do router usa Express, JWT, Origin e CSRF em processo, com persistência simulada e dados sintéticos. Inclui tentativas concorrentes, repetição idempotente, consultas temporais e referências de outra clínica.
+- Os 5.969 termos da tabela 22 do pacote `202609` passaram pela normalização e pela validação dos schemas Mongoose sem acesso a banco. Um arquivo com SHA-256 divergente foi recusado.
+- A revisão independente apontou a distinção entre vigência declarada e efetiva, a correção de uma revisão para o mesmo início, a estabilização da consulta concorrente por data, a validação das referências de catálogo, a herança da carteira e a restrição de códigos usados em URLs. Os ajustes estão cobertos pelos testes de configuração.
+- O ambiente recusou a abertura de socket em `127.0.0.1` com `EPERM` e não dispõe de `mongod`. A execução real dos índices continua pendente em um ambiente que permita processo descartável em loopback.
 
 Com dependências locais já disponíveis, a verificação pode ser repetida a partir de `backend/` com ambiente limpo e a suíte configurada para dados sintéticos.
 
 ```sh
-env -i PATH="$PATH" NODE_ENV=test RESEND_API_KEY=med1-fixture-only \
-  node --test --experimental-test-coverage --test-coverage-include='src/modules/tiss/*.js'
+env -i PATH="$PATH" NODE_ENV=test RESEND_API_KEY=med1-fixture-only node --test
 ```
 
-O piloto com XML oficial, MongoDB isolado e medições na interface do MED1 ainda está pendente. A meta continua sendo conferir e exportar 50 guias regulares em até 180 segundos, com dados completos.
+Para validar unicidade e concorrência no MongoDB, disponibilize `mongod` no `PATH` de um ambiente de desenvolvimento com loopback. O teste inicia seu próprio processo e confirma diretório temporário, endereço, porta e banco de teste antes das gravações. As operações usam fixtures sintéticas. O teste encerra o processo iniciado e remove seu diretório ao finalizar.
+
+```sh
+env -i PATH="$PATH" NODE_ENV=test TISS_TEST_MONGOD=1 node --test tests/tissMongo.test.js
+```
+
+O piloto com XML oficial e medições na interface continua pendente. A meta é conferir e exportar 50 guias regulares em até 180 segundos, com dados completos.
 
 ## Próximas etapas e riscos
 
-1. Validar índices num MongoDB isolado, com duas clínicas sintéticas. Definir o carregamento do catálogo público de operadoras e a origem versionada do TUSS. Conferir permissões, revogação e procedimento de provisionamento antes de habilitar o módulo.
-2. Implementar configuração de entidade, unidade, contrato e cobertura. Tratar vigência sem sobreposição e verificar todas as relações de clínica. Configurar tarifas por vigência, janela, autorização, limite de guias, bytes e agrupamento por perfil.
+1. Executar o teste opt-in num MongoDB isolado. Conferir permissões de leitura de índices, procedimento de provisionamento e publicação controlada dos catálogos antes de habilitar o módulo.
+2. Homologar com o faturista a seleção de cobertura, a política de vigência, a janela de envio, os limites de remessa e o agrupamento por contrato. Os parâmetros já são armazenados na revisão, e a aplicação na emissão será validada quando existir o motor de lotes.
 3. Firmar com o faturista os contratos de emissão, ZIP, espelhos PDF, rejeição parcial, reapresentação, baixa e estorno. Os perfis de portal variam e requerem homologação.
 4. Antes da integração assistencial, revisar as fronteiras de clínica de agenda e fila e confirmar o contrato de execução real. Alterações de alto impacto e integração definitiva com os fluxos assistenciais exigem aprovação explícita.
 

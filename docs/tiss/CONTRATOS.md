@@ -19,7 +19,45 @@ O identificador da solicitação pertence à clínica e ao ator que emitiu o com
 
 Convênio e operadora precisam estar ativos quando consultados para o primeiro vínculo. A desativação posterior pode ocorrer durante a operação. A relação preserva a referência para conferência. A preparação de cobrança deve revalidar atividade, elegibilidade e vigência na data pertinente. O módulo registra autoria, instante e solicitação no próprio vínculo. A trilha de consultas, recusas, baixas e exportações entra nas etapas que introduzirem essas operações.
 
-## Dados da fundação
+## Configuração contratual
+
+Os caminhos a seguir são relativos a `/api/tiss`. Cadastros, contratos, tarifas e coberturas exigem `tiss.config.manage` além de `tiss.read`. O termo TUSS exige `tiss.read`. As gravações validam Origin e CSRF e recebem `requestId` UUID. O primeiro comando retorna `201`. Sua repetição com os mesmos dados retorna `200` e o registro original. O mesmo identificador com outros dados para a mesma clínica, ator e operação retorna `409`. O hash do comando e os identificadores fiscais e da carteira ficam fora das respostas.
+
+| Operação | Entrada e resultado |
+| --- | --- |
+| `GET /entidades-faturadoras`, `GET /unidades-executantes` | Lista cadastros da clínica. As listagens desta seção usam `limite` de 1 a 50, padrão 25, e `cursor` com o último ID retornado. A resposta tem `itens` e `proximoCursor`. |
+| `POST /entidades-faturadoras` | Grava `codigo`, `nome` e `documento` com `tipo` e `numero`. O documento é excluído da resposta. |
+| `POST /unidades-executantes` | Grava `codigo`, `nome` e `cnes` opcional. |
+| `GET /contratos` | Lista revisões da clínica com identidade, situação, referências e vigência declarada. |
+| `POST /contratos` | Cria a revisão 1 do `codigo`, com os campos contratuais descritos abaixo. |
+| `GET /contratos/:codigo` | Retorna a última revisão gravada. `?versao=N` consulta uma revisão histórica e `?data=AAAA-MM-DD` seleciona a vigente na data. O detalhe inclui a vigência efetiva. |
+| `POST /contratos/:codigo/revisoes` | Cria uma revisão com os campos contratuais completos e `expectedRevision` igual à última versão gravada. |
+| `GET /contratos/:codigo/tarifas/:codigoTuss?data=AAAA-MM-DD` | Retorna valor em centavos, exigência de autorização e versões do contrato e do TUSS. Verifica a vigência de ambos na data. |
+| `GET /pacientes/:pacienteId/coberturas` | Lista coberturas e revisões do paciente na clínica. A carteira é excluída das respostas. |
+| `POST /pacientes/:pacienteId/coberturas` | Grava `codigo`, `codigoContrato`, `carteira`, `validadeCarteira` opcional, `ativo` e `vigencia`. |
+| `GET /pacientes/:pacienteId/coberturas/:codigo` | Retorna a última revisão ou aceita `?versao` ou `?data`. A consulta por data exige cobertura e contrato vigentes e carteira dentro da validade declarada. |
+| `POST /pacientes/:pacienteId/coberturas/:codigo/revisoes` | Grava `codigoContrato`, `ativo`, `vigencia` e `expectedRevision`. Herda a carteira e sua validade quando omitidas. `validadeCarteira: null` remove a data de expiração declarada na nova revisão. |
+| `GET /tuss/22/:codigo?versao=AAAAMM&data=AAAA-MM-DD` | Consulta termo da edição publicada na data, com fonte, SHA-256 e datas ANS. |
+
+Os campos contratuais são `operadoraId`, `entidadeFaturadoraId`, `unidadeExecutanteId`, `codigoPrestador`, `vigencia`, `comunicacao`, `formatoRemessa` (`xml` ou `zip`), `limiteGuias`, `ativo`, `regras`, `catalogoTussVersao` e `tarifas`. Faturadora, unidade, contrato e paciente são resolvidos na clínica da sessão. A operadora é global no catálogo ANS. Cadastros de faturadoras e unidades têm identidade estável e podem ser substituídos em novas revisões contratuais. Mudar a operadora de um contrato ou o contrato de uma cobertura exige outro código.
+
+`regras` registra `autorizacao` (`sempre`, `nunca` ou `por_procedimento`), `agruparPorCompetencia`, `separarSeriados`, `prazoEnvioDias` e `limiteArquivoBytes`. Os dois últimos parâmetros são opcionais. O limite de guias informado deve ficar entre 1 e 100. O detalhe também informa o menor valor entre o limite contratual e 50 para uso futuro no lote. As tarifas são o conjunto daquela revisão. Cada código aparece uma vez, com `valorCentavos` inteiro e `exigeAutorizacao` obrigatório apenas para a regra `por_procedimento`. Uma edição TUSS publicada é obrigatória quando há tarifas. Os códigos devem estar vigentes no início da revisão.
+
+`vigencia` recebe `inicio` e `fim` opcional, com fim exclusivo. A nova revisão pode começar na mesma data ou depois da revisão anterior. Na consulta por data, a revisão mais recente que já começou prevalece. Seu encerramento ou inativação deixa uma lacuna até uma próxima revisão. O histórico usa `vigenciaDeclarada`. O detalhe acrescenta `vigenciaEfetiva`, que termina no início da revisão seguinte quando este for anterior ao fim declarado, ou fica `null` para revisão inativa ou substituída desde o mesmo dia. A validade da carteira limita a consulta por data separadamente e inclui o último dia informado. Coberturas legadas sem código ou versão continuam na listagem. Sua associação a uma nova identidade exige conferência antes de uma eventual migração.
+
+Escritas de revisão acrescentam documentos com autoria e instante. A unicidade por clínica e versão resolve disputas por `expectedRevision`. Um conflito informa a necessidade de recarregar a revisão. As chaves opcionais novas usam índices únicos parciais para coexistir com registros legados. O provisionamento verifica as chaves e seus filtros antes das gravações. [Índices únicos e parciais do MongoDB](https://www.mongodb.com/docs/manual/core/index-partial/)
+
+## Preparação do catálogo TUSS
+
+O normalizador recebe o ZIP oficial de representação em saúde da edição `202609`, confere seu SHA-256 e retorna um JSON com `{ catalogo, termos }`. Ele preserva os códigos de oito dígitos e as datas de início, fim e implantação. A consulta trata o fim de vigência TUSS como inclusivo. A data de fim de implantação permanece disponível para conferência. [Pacote oficial ANS 202609](https://www.ans.gov.br/arquivos/extras/tiss/Padrao_TISS_Representacao_de_Conceitos_em_Saude_202609.zip) · [Componente Organizacional, itens 109.4.1 e 109.6](https://www.gov.br/ans/pt-br/assuntos/prestadores/padrao-para-troca-de-informacao-de-saude-suplementar-2013-tiss/PadroTISS_ComponenteOrganizacional_202609.pdf)
+
+```sh
+python3 backend/scripts/preparar-tuss22.py /caminho/Padrao_TISS_Representacao_de_Conceitos_em_Saude_202609.zip > /tmp/tuss22-202609.json
+```
+
+O comando trabalha localmente com arquivos. Para publicar uma edição em futura rotina controlada, valide todos os termos e seus totais após o provisionamento dos índices. Disponibilize primeiro os termos e registre o manifesto da edição por último. A consulta exige esse manifesto. A parcela pública de TUSS fica separada das tarifas de cada clínica.
+
+## Dados e provisionamento
 
 | Modelo | Identidade e regra |
 | --- | --- |
@@ -27,10 +65,11 @@ Convênio e operadora precisam estar ativos quando consultados para o primeiro v
 | `ConcessaoTiss` | Uma concessão por usuário e clínica, capacidades explícitas e revogação. A fundação consulta o primário e recusa duplicatas. |
 | `ConvenioOperadora` | Relação persistida entre o convênio da clínica e a operadora global. Criação e autoria são a mesma gravação. |
 | `EntidadeFaturadoraTiss` e `UnidadeExecutanteTiss` | Identidades distintas por clínica. Documento com formato de CPF ou CNPJ, inclusive CNPJ alfanumérico. CNES de sete dígitos quando informado. Homologar identificações antes de habilitar cobrança. |
-| `ContratoTissVersao` | Código e versão por clínica, referências de operadora, faturadora e unidade, código do prestador, vigência, versão de comunicação, formato de remessa e limite por lote. O limite armazena 1 a 100. A divisão futura aplica também o teto operacional de 50. |
-| `CoberturaPacienteTiss` | Várias coberturas por paciente, cada uma com contrato identificável, vigência e carteira. A projeção padrão exclui a carteira e o documento fiscal da entidade. |
+| `ContratoTissVersao` | Código e versão por clínica, com referências, regras e tarifas vigentes daquela revisão. |
+| `CoberturaPacienteTiss` | Código e versão por clínica e paciente, com contrato, vigência e carteira. O mesmo paciente pode ter mais de uma cobertura. |
+| `CatalogoTussTiss` e `TermoTussTiss` | Manifesto por edição e tabela, e termos por edição, tabela e código. Armazenam o catálogo público independente das tarifas contratuais. |
 
-Datas de vigência são datas-calendário em intervalo [início, fim exclusivo). A validade da carteirinha é um campo independente. Os schemas de contrato e cobertura são bases para a próxima etapa. Os serviços futuros validarão referências na clínica, sobreposição de vigência e seleção explícita de cobertura na ocorrência. A aplicação mantém criação automática de coleções e índices desabilitada para os modelos TISS. O provisionamento posterior deve criar e conferir os índices em ambiente isolado, inclusive catálogo, concessões e vínculo. A conta do aplicativo precisa poder consultar os índices exigidos.
+A criação automática de coleções e índices permanece desabilitada nos modelos TISS. O provisionamento deve criar e conferir os índices em ambiente isolado, inclusive catálogo, concessões e vínculo. A conta do aplicativo precisa consultar os índices exigidos. O procedimento de teste isolado está no [registro de progresso](README.md). A preparação futura das guias precisa selecionar uma cobertura explícita na ocorrência e fixar as revisões utilizadas no registro de cobrança.
 
 ## Fronteiras futuras
 

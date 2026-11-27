@@ -8,7 +8,9 @@ const {
   EntidadeFaturadoraTiss,
   UnidadeExecutanteTiss,
   ContratoTissVersao,
-  CoberturaPacienteTiss
+  CoberturaPacienteTiss,
+  CatalogoTussTiss,
+  TermoTussTiss
 } = require('../src/modules/tiss/tiss.models.js');
 
 const clinicaId = '000000000000000000000001';
@@ -16,7 +18,7 @@ const documentoId = '000000000000000000000002';
 
 test('schemas TISS declaram índices sem criá-los ao conectar o MED1', () => {
   for (const model of [OperadoraTiss, ConcessaoTiss, ConvenioOperadora, EntidadeFaturadoraTiss,
-    UnidadeExecutanteTiss, ContratoTissVersao, CoberturaPacienteTiss]) {
+    UnidadeExecutanteTiss, ContratoTissVersao, CoberturaPacienteTiss, CatalogoTussTiss, TermoTussTiss]) {
     assert.equal(model.schema.options.autoCreate, false);
     assert.equal(model.schema.options.autoIndex, false);
   }
@@ -88,6 +90,30 @@ test('o mesmo paciente pode ter coberturas diferentes e a carteira fica fora das
     await new CoberturaPacienteTiss({ ...base, codigoContrato, carteira }).validate();
   }
   assert.equal(CoberturaPacienteTiss.schema.path('carteira').options.select, false);
-  assert.equal(CoberturaPacienteTiss.schema.indexes().some(([key, options]) => key.pacienteId && options.unique), false);
+  assert.equal(CoberturaPacienteTiss.schema.indexes().some(([key, options]) => Object.keys(key).length === 1 && key.pacienteId && options.unique), false);
 });
 
+test('código e versão são obrigatórios em conjunto para coberturas novas', async () => {
+  const base = { clinicaId, pacienteId: documentoId, codigoContrato: 'SIM-C', carteira: '000123', vigencia: { inicio: '2026-11-27' } };
+  await new CoberturaPacienteTiss(base).validate();
+  await new CoberturaPacienteTiss({ ...base, codigo: 'SIM-COB', versao: 1 }).validate();
+  await assert.rejects(new CoberturaPacienteTiss({ ...base, codigo: 'SIM-COB' }).validate(), error => Boolean(error.errors.versao));
+  await assert.rejects(new CoberturaPacienteTiss({ ...base, versao: 1 }).validate(), error => Boolean(error.errors.codigo));
+  const index = CoberturaPacienteTiss.schema.indexes().find(([key]) => key.codigo === 1);
+  assert.deepEqual(index[0], { clinicaId: 1, pacienteId: 1, codigo: 1, versao: 1 });
+  assert.equal(index[1].unique, true);
+  assert.deepEqual(index[1].partialFilterExpression, { codigo: { $type: 'string' } });
+});
+
+test('TUSS preserva código textual, data de fim inclusiva e identidade por edição e tabela', async () => {
+  const base = { versao: '202609', tabela: '22', codigo: '00123456', termo: 'Procedimento sintético', inicioVigencia: '2026-09-01' };
+  await new TermoTussTiss({ ...base, fimVigencia: base.inicioVigencia }).validate();
+  await assert.rejects(new TermoTussTiss({ ...base, fimVigencia: '2026-08-31' }).validate(), error => Boolean(error.errors.fimVigencia));
+  await assert.rejects(new TermoTussTiss({ ...base, codigo: '123456', versao: '202613' }).validate(), error => {
+    assert.deepEqual(Object.keys(error.errors).sort(), ['codigo', 'versao']);
+    return true;
+  });
+  const [key, spec] = TermoTussTiss.schema.indexes()[0];
+  assert.deepEqual(key, { versao: 1, tabela: 1, codigo: 1 });
+  assert.equal(spec.unique, true);
+});
