@@ -1,5 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { AutorizacaoTiss } = require('../src/modules/tiss/tiss.autorizacao.model.js');
+const { listarAutorizacoes } = require('../src/modules/tiss/tiss.autorizacao.service.js');
 
 const {
   OperadoraTiss,
@@ -18,7 +20,7 @@ const documentoId = '000000000000000000000002';
 
 test('schemas TISS declaram índices sem criá-los ao conectar o MED1', () => {
   for (const model of [OperadoraTiss, ConcessaoTiss, ConvenioOperadora, EntidadeFaturadoraTiss,
-    UnidadeExecutanteTiss, ContratoTissVersao, CoberturaPacienteTiss, CatalogoTussTiss, TermoTussTiss]) {
+    UnidadeExecutanteTiss, ContratoTissVersao, CoberturaPacienteTiss, CatalogoTussTiss, TermoTussTiss, AutorizacaoTiss]) {
     assert.equal(model.schema.options.autoCreate, false);
     assert.equal(model.schema.options.autoIndex, false);
   }
@@ -44,9 +46,10 @@ test('vínculos são únicos por convênio da clínica e por solicitação do at
   }
 });
 
-test('só capacidades presentes na fundação podem compor a concessão', async () => {
+test('somente capacidades explícitas podem compor a concessão TISS', async () => {
   const base = { clinicaId, usuarioId: documentoId };
   await new ConcessaoTiss({ ...base, capacidades: ['tiss.read', 'tiss.config.manage'] }).validate();
+  await new ConcessaoTiss({ ...base, capacidades: ['tiss.read', 'tiss.auth.manage'] }).validate();
   await assert.rejects(new ConcessaoTiss({ ...base, capacidades: [] }).validate(), { name: 'ValidationError' });
   await assert.rejects(new ConcessaoTiss({ ...base, capacidades: ['tiss.export'] }).validate(), { name: 'ValidationError' });
 });
@@ -116,4 +119,50 @@ test('TUSS preserva código textual, data de fim inclusiva e identidade por edi�
   const [key, spec] = TermoTussTiss.schema.indexes()[0];
   assert.deepEqual(key, { versao: 1, tabela: 1, codigo: 1 });
   assert.equal(spec.unique, true);
+});
+
+test('autorização usa unicidade por guia e chaves multikey da clínica', () => {
+  const indices = AutorizacaoTiss.schema.indexes().filter(([, opcoes]) => opcoes.unique);
+  assert.deepEqual(indices.map(([key]) => key), [
+    { clinicaId: 1, operadoraId: 1, codigoPrestador: 1, numeroGuia: 1 },
+    { clinicaId: 1, chavesUnicas: 1 }
+  ]);
+  for (const campo of ['senhaCifrada', 'auditoria', 'chavesUnicas', 'eventos']) {
+    assert.equal(AutorizacaoTiss.schema.path(campo).options.select, false);
+  }
+});
+
+test('Mongoose valida o append de evento no mesmo update que reserva as chaves', async t => {
+  const gravar = t.mock.method(AutorizacaoTiss.collection, 'updateOne', async () => ({ modifiedCount: 1 }));
+  const filtro = { _id: documentoId, clinicaId, revisao: 0, chavesUnicas: { $nin: ['execucao:manual:sim-1'] } };
+  const evento = {
+    tipo: 'realizacao', sessaoId: documentoId, codigoTuss: '00123456', dataRealizacao: '2026-11-27',
+    coberturaVersao: 1, contratoVersao: 2, catalogoTussVersao: '202609', referencia: 'sim-1',
+    auditoria: { atorId: documentoId, chave: 'solicitacao:sim-1', hash: 'a'.repeat(64), registradoEm: new Date('2026-11-27T12:00:00Z') }
+  };
+  const salvar = evento => AutorizacaoTiss.updateOne(filtro, {
+    $inc: { revisao: 1 }, $push: { eventos: evento, chavesUnicas: { $each: ['execucao:manual:sim-1'] } }
+  }, { runValidators: true });
+  await assert.rejects(salvar({ ...evento, catalogoTussVersao: undefined }), { name: 'ValidationError' });
+  assert.equal(gravar.mock.callCount(), 0);
+  assert.equal((await salvar(evento)).modifiedCount, 1);
+  const [escopo, atualizacao] = gravar.mock.calls[0].arguments;
+  assert.equal(String(escopo.clinicaId), clinicaId);
+  assert.equal(escopo.revisao, 0);
+  assert.equal(atualizacao.$inc.revisao, 1);
+  assert.equal(atualizacao.$push.eventos.catalogoTussVersao, '202609');
+  assert.deepEqual(atualizacao.$push.chavesUnicas.$each, ['execucao:manual:sim-1']);
+});
+
+test('listagem usa a projeção mínima de Mongo para calcular saldos sem carregar credenciais ou referências', async t => {
+  const ler = t.mock.method(AutorizacaoTiss.collection, 'find', () => ({ toArray: async () => [] }));
+  assert.deepEqual(await listarAutorizacoes(clinicaId, { limite: 25 }), { itens: [], proximoCursor: null });
+  const [filtro, opcoes] = ler.mock.calls[0].arguments;
+  assert.equal(String(filtro.clinicaId), clinicaId);
+  assert.equal(opcoes.limit, 26);
+  assert.deepEqual(Object.keys(opcoes.projection).filter(campo => campo.startsWith('eventos.')).sort(), [
+    'eventos.codigoTuss', 'eventos.sessaoId', 'eventos.tipo'
+  ]);
+  assert.equal(opcoes.projection.senhaCifrada, undefined);
+  assert.equal(opcoes.projection['auditoria.hash'], undefined);
 });

@@ -6,9 +6,10 @@ const requireActiveSubscription = require('../../middlewares/requireActiveSubscr
 const { validateOrigin, doubleCsrfProtection } = require('../../middlewares/csrf.js');
 const { CAPACIDADES_TISS } = require('./tiss.models.js');
 const criarRotasConfiguracao = require('./tiss.config.routes.js');
+const criarRotasAutorizacao = require('./tiss.autorizacao.routes.js');
+const { id: objectId, requestId, validar } = require('./tiss.http.js');
 const { ErroTiss, obterCapacidades, listarOperadoras, consultarVinculo, criarVinculo } = require('./tiss.service.js');
 
-const objectId = z.string().regex(/^[a-fA-F0-9]{24}$/).transform(value => value.toLowerCase());
 const operadorasQuery = z.strictObject({
   cursor: z.string().regex(/^\d{6}$/).optional(),
   limite: z.string().regex(/^(?:[1-9]|[1-4]\d|50)$/).transform(Number).optional()
@@ -16,15 +17,8 @@ const operadorasQuery = z.strictObject({
 const vinculoBody = z.strictObject({
   convenioId: objectId,
   operadoraId: objectId,
-  requestId: z.uuid().transform(value => value.toLowerCase())
+  requestId
 });
-
-function validar(schema, value) {
-  const result = schema.safeParse(value);
-  if (!result.success) throw new ErroTiss(400, 'TISS_ENTRADA_INVALIDA', 'Confira os dados da solicitação.');
-
-  return result.data;
-}
 
 function exigirClinica(req, res, next) {
   if (!mongoose.isObjectIdOrHexString(req.clinicaId) || !mongoose.isObjectIdOrHexString(req.userId)) {
@@ -48,11 +42,15 @@ async function exigirLeitura(req, res, next) {
   next();
 }
 
-function exigirConfiguracao(req, res, next) {
-  if (!req.tiss.capacidades.includes(CAPACIDADES_TISS.configuracao)) throw acessoNegado();
-
-  next();
+function exigirCapacidade(capacidade) {
+  return (req, res, next) => {
+    if (!req.tiss.capacidades.includes(capacidade)) throw acessoNegado();
+    next();
+  };
 }
+
+const exigirConfiguracao = exigirCapacidade(CAPACIDADES_TISS.configuracao);
+const exigirAutorizacoes = exigirCapacidade(CAPACIDADES_TISS.autorizacoes);
 
 function createTissRoutes({ enabled = () => process.env.TISS_ENABLED === 'true' } = {}) {
   const routes = express.Router();
@@ -88,6 +86,7 @@ function createTissRoutes({ enabled = () => process.env.TISS_ENABLED === 'true' 
   });
 
   routes.use(criarRotasConfiguracao(exigirConfiguracao));
+  routes.use('/autorizacoes', exigirAutorizacoes, criarRotasAutorizacao());
 
   routes.use((error, req, res, next) => {
     if (res.headersSent) return next(error);

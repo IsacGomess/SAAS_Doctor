@@ -1,0 +1,87 @@
+const mongoose = require('mongoose');
+const { codigoTuss22, dataCalendario, versaoTuss } = require('./tiss.models.js');
+
+const { Schema } = mongoose;
+const MAX_SESSOES_AUTORIZADAS = 1000;
+const subdoc = { _id: false, strict: 'throw' };
+const objetoId = ref => ({ type: Schema.Types.ObjectId, ref, required: true });
+const dia = { type: String, required: true, validate: dataCalendario };
+const codigo = { type: String, required: true, maxlength: 64 };
+const inteiroPositivo = { type: Number, required: true, min: 1, validate: Number.isSafeInteger };
+
+function procedimentosValidos(itens) {
+  const codigos = new Set(itens.map(item => item.codigoTuss));
+  const total = itens.reduce((soma, item) => soma + item.quantidadeAutorizada, 0);
+  return itens.length > 0 && codigos.size === itens.length && total <= MAX_SESSOES_AUTORIZADAS;
+}
+
+const auditoria = new Schema({
+  atorId: objetoId('User'),
+  chave: { type: String, required: true },
+  hash: { type: String, required: true, match: /^[0-9a-f]{64}$/ },
+  registradoEm: { type: Date, required: true }
+}, subdoc);
+
+const procedimento = new Schema({
+  codigoTuss: { type: String, required: true, match: codigoTuss22 },
+  quantidadeAutorizada: { ...inteiroPositivo, max: MAX_SESSOES_AUTORIZADAS }
+}, subdoc);
+
+const segredo = new Schema({
+  versao: { type: Number, required: true, enum: [1] },
+  nonce: { type: String, required: true, minlength: 16, maxlength: 16 },
+  tag: { type: String, required: true, minlength: 24, maxlength: 24 },
+  valor: { type: String, required: true, maxlength: 80 }
+}, subdoc);
+
+function realizacaoObrigatoria() {
+  return this.tipo === 'realizacao';
+}
+
+const evento = new Schema({
+  tipo: { type: String, required: true, enum: ['realizacao', 'comprovacao', 'faturamento'] },
+  sessaoId: { type: Schema.Types.ObjectId, required: true },
+  codigoTuss: { type: String, match: codigoTuss22, required: realizacaoObrigatoria },
+  dataRealizacao: { ...dia, required: realizacaoObrigatoria },
+  coberturaVersao: { ...inteiroPositivo, required: realizacaoObrigatoria },
+  contratoVersao: { ...inteiroPositivo, required: realizacaoObrigatoria },
+  catalogoTussVersao: { type: String, match: versaoTuss, required: realizacaoObrigatoria },
+  referencia: { type: String, required: true, maxlength: 100 },
+  auditoria: { type: auditoria, required: true }
+}, subdoc);
+
+const vigencia = new Schema({
+  inicio: dia,
+  fim: { type: String, default: null, validate(value) { return value === null || (dataCalendario(value) && value >= this.inicio); } }
+}, subdoc);
+
+const schema = new Schema({
+  clinicaId: objetoId('Clinica'),
+  pacienteId: objetoId('Patient'),
+  solicitanteId: objetoId('User'),
+  operadoraId: objetoId('OperadoraTiss'),
+  codigoPrestador: { type: String, required: true, maxlength: 14 },
+  codigoCobertura: codigo,
+  coberturaVersao: inteiroPositivo,
+  codigoContrato: codigo,
+  contratoVersao: inteiroPositivo,
+  catalogoTussVersao: { type: String, required: true, match: versaoTuss },
+  numeroGuia: { type: String, required: true, maxlength: 20 },
+  senhaCifrada: { type: segredo, select: false },
+  dataAutorizacao: dia,
+  vigencia: { type: vigencia, required: true },
+  procedimentos: { type: [procedimento], required: true, validate: procedimentosValidos },
+  auditoria: { type: auditoria, required: true, select: false },
+  revisao: { type: Number, required: true, default: 0, min: 0, validate: Number.isSafeInteger },
+  eventos: { type: [evento], select: false },
+  chavesUnicas: { type: [String], required: true, validate: itens => itens.length > 0, select: false }
+}, { autoCreate: false, autoIndex: false, strict: 'throw' });
+
+schema.index({ clinicaId: 1, operadoraId: 1, codigoPrestador: 1, numeroGuia: 1 }, { unique: true });
+schema.index({ clinicaId: 1, chavesUnicas: 1 }, { unique: true });
+schema.index({ clinicaId: 1, _id: 1 });
+schema.index({ clinicaId: 1, pacienteId: 1, _id: 1 });
+
+const AutorizacaoTiss = mongoose.model('AutorizacaoTiss', schema, 'tiss_autorizacoes');
+
+module.exports = { AutorizacaoTiss, MAX_SESSOES_AUTORIZADAS, procedimentosValidos };

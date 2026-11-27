@@ -1,18 +1,81 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const net = require('node:net');
-const { spawn } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const { mkdtemp, realpath, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
 const mongoose = require('mongoose');
+const User = require('../src/modules/users/user.model.js');
+const Patient = require('../src/modules/patients/patient.model.js');
+const { AutorizacaoTiss } = require('../src/modules/tiss/tiss.autorizacao.model.js');
+const { consultarAutorizacao, criarAutorizacao, registrarSessao } = require('../src/modules/tiss/tiss.autorizacao.service.js');
 const {
   OperadoraTiss, ConcessaoTiss, ConvenioOperadora, EntidadeFaturadoraTiss, UnidadeExecutanteTiss,
   ContratoTissVersao, CoberturaPacienteTiss, CatalogoTussTiss, TermoTussTiss
 } = require('../src/modules/tiss/tiss.models.js');
-const { criarCadastro, salvarContrato, consultarContrato } = require('../src/modules/tiss/tiss.config.service.js');
+const { criarCadastro, salvarContrato, consultarContrato, consultarTermo } = require('../src/modules/tiss/tiss.config.service.js');
 const { verificarIndicesUnicos } = require('../src/modules/tiss/tiss.service.js');
+
+const zipTuss = process.env.TISS_TEST_TUSS_ZIP;
+let pacoteOficial;
+
+function carregarPacoteOficial() {
+  pacoteOficial ??= JSON.parse(execFileSync('python3', [join(__dirname, '../scripts/preparar-tuss22.py'), zipTuss], {
+    encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
+  }));
+  return pacoteOficial;
+}
+
+async function importarEConsultar({ catalogo, termos }) {
+  const filtro = { versao: catalogo.versao, tabela: catalogo.tabela };
+  await TermoTussTiss.insertMany(termos, { limit: 100 });
+  assert.equal(await TermoTussTiss.countDocuments(filtro), catalogo.totalTermos);
+  const termo = termos.find(item => item.fimVigencia) ?? termos[0];
+  const data = termo.fimVigencia ?? termo.inicioVigencia;
+  await assert.rejects(consultarTermo(catalogo.versao, data, termo.codigo), { code: 'TISS_CATALOGO_NAO_ENCONTRADO' });
+  await CatalogoTussTiss.create(catalogo);
+  const consultado = await consultarTermo(catalogo.versao, data, termo.codigo);
+  assert.equal(consultado.codigo, termo.codigo);
+  assert.equal(consultado.termo, termo.termo);
+  assert.equal(consultado.sha256, catalogo.sha256);
+  assert.equal(consultado.fonte, catalogo.fonte);
+}
+
+test('pacote ANS 202609 passa pela importação e consulta com transporte Mongoose simulado', {
+  skip: !zipTuss ? 'Informe TISS_TEST_TUSS_ZIP com o ZIP oficial local.' : false,
+  timeout: 20_000
+}, async t => {
+  const { catalogo, termos } = carregarPacoteOficial();
+  assert.equal(catalogo.totalTermos, 5969);
+  assert.equal(new Set(termos.map(item => item.codigo)).size, catalogo.totalTermos);
+  for (const model of [CatalogoTussTiss, TermoTussTiss]) {
+    t.mock.method(model, 'listIndexes', async () => model.schema.indexes().map(([key, options]) => ({ key, ...options })));
+  }
+  const registros = new Map();
+  let manifesto;
+  t.mock.method(TermoTussTiss.collection, 'insertMany', async docs => {
+    for (const doc of docs) registros.set(doc.codigo, doc);
+    return { acknowledged: true, insertedCount: registros.size };
+  });
+  t.mock.method(TermoTussTiss.collection, 'countDocuments', async filtro => [...registros.values()]
+    .filter(termo => termo.versao === filtro.versao && termo.tabela === filtro.tabela).length);
+  t.mock.method(TermoTussTiss.collection, 'findOne', async filtro => {
+    const termo = registros.get(filtro.codigo);
+    assert.equal(filtro.inicioVigencia.$lte, filtro.$or[1].fimVigencia.$gte);
+    const data = filtro.inicioVigencia.$lte;
+    return termo && termo.versao === filtro.versao && termo.tabela === filtro.tabela &&
+      termo.inicioVigencia <= data && (!termo.fimVigencia || termo.fimVigencia >= data) ? termo : null;
+  });
+  t.mock.method(CatalogoTussTiss.collection, 'insertOne', async doc => {
+    manifesto = doc;
+    return { acknowledged: true, insertedId: doc._id };
+  });
+  t.mock.method(CatalogoTussTiss.collection, 'findOne', async filtro =>
+    manifesto?.versao === filtro.versao && manifesto.tabela === filtro.tabela ? manifesto : null);
+  await importarEConsultar({ catalogo, termos });
+});
 
 function portaLocal() {
   return new Promise((resolve, reject) => {
@@ -79,7 +142,7 @@ test('MongoDB descartável impõe unicidade por clínica e preserva cadastros le
   await instanciarMongo(t);
   const modelos = [
     OperadoraTiss, ConcessaoTiss, ConvenioOperadora, EntidadeFaturadoraTiss, UnidadeExecutanteTiss,
-    ContratoTissVersao, CoberturaPacienteTiss, CatalogoTussTiss, TermoTussTiss
+    ContratoTissVersao, CoberturaPacienteTiss, CatalogoTussTiss, TermoTussTiss, AutorizacaoTiss
   ];
   const a = { clinicaId: '000000000000000000000001', usuarioId: '000000000000000000000003' };
   const b = { ...a, clinicaId: '000000000000000000000002' };
@@ -105,11 +168,19 @@ test('MongoDB descartável impõe unicidade por clínica e preserva cadastros le
   await CoberturaPacienteTiss.create({ ...atual, clinicaId: b.clinicaId });
 
   const termoTuss = {
-    versao: '202609', tabela: '22', codigo: '00123456', termo: 'Procedimento sintético', inicioVigencia: '2026-09-01'
+    versao: '209912', tabela: '22', codigo: '00123456', termo: 'Procedimento sintético', inicioVigencia: '2026-09-01', fimVigencia: '2026-12-31'
   };
-  await TermoTussTiss.create(termoTuss);
+  const catalogo = {
+    versao: termoTuss.versao, tabela: termoTuss.tabela, fonte: 'https://med1-fixture.invalid/tuss.zip',
+    sha256: 'a'.repeat(64), totalTermos: 1
+  };
+  await importarEConsultar({ catalogo, termos: [termoTuss] });
   await assert.rejects(TermoTussTiss.create(termoTuss), { code: 11000 });
-  await TermoTussTiss.create({ ...termoTuss, versao: '202610' });
+  await TermoTussTiss.create({ ...termoTuss, versao: '209911' });
+  await assert.rejects(consultarTermo(termoTuss.versao, '2027-01-01', termoTuss.codigo), { code: 'TISS_TERMO_NAO_VIGENTE' });
+  await t.test('importa e consulta a edição oficial ANS 202609', { skip: !zipTuss }, async () => {
+    await importarEConsultar(carregarPacoteOficial());
+  });
   const [um, dois] = await Promise.all([criarCadastro('entidade', a, entrada), criarCadastro('entidade', a, entrada)]);
   assert.deepEqual(um.dados, dois.dados);
   assert.equal(Number(um.criado) + Number(dois.criado), 1);
@@ -120,7 +191,7 @@ test('MongoDB descartável impõe unicidade por clínica e preserva cadastros le
   const contrato = {
     codigo: 'SIM-C', operadoraId: String(operadora._id), entidadeFaturadoraId: um.dados.id,
     unidadeExecutanteId: String(unidade._id), codigoPrestador: 'SIM-01', comunicacao: '04.03.00',
-    formatoRemessa: 'xml', limiteGuias: 50, ativo: true, tarifas: [],
+    formatoRemessa: 'xml', limiteGuias: 50, ativo: true, tarifas: [], catalogoTussVersao: termoTuss.versao,
     regras: { autorizacao: 'sempre', agruparPorCompetencia: false, separarSeriados: false },
     vigencia: { inicio: '2026-11-01', fim: null }, requestId: '00000000-0000-4000-8000-000000000002'
   };
@@ -142,4 +213,41 @@ test('MongoDB descartável impõe unicidade por clínica e preserva cadastros le
   assert.equal((await consultarContrato(a.clinicaId, contrato.codigo, { data: '2026-12-01' })).versao, 2);
   await assert.rejects(consultarContrato(a.clinicaId, contrato.codigo, { data: '2027-01-01' }), { status: 404 });
   await assert.rejects(consultarContrato(b.clinicaId, contrato.codigo, { data: '2026-12-01' }), { status: 404 });
+
+  await t.test('autorizações e sessões disputam a última sessão sem exceder saldo ou repetir referência', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-27T15:00:00.000Z') });
+    const objetoId = valor => new mongoose.Types.ObjectId(valor);
+    await Patient.collection.insertOne({ _id: objetoId(cobertura.pacienteId), clinicaId: objetoId(a.clinicaId) });
+    await User.collection.insertOne({ _id: objetoId(a.usuarioId), clinicaId: objetoId(a.clinicaId), role: 'fisioterapeuta', isActive: true });
+    const pedido = numero => '00000000-0000-4000-8000-' + String(numero).padStart(12, '0');
+    const dados = {
+      pacienteId: cobertura.pacienteId, solicitanteId: a.usuarioId, codigoCobertura: atual.codigo, codigoContrato: contrato.codigo,
+      numeroGuia: 'SIM-001', dataAutorizacao: '2026-11-01', vigencia: { inicio: '2026-11-01', fim: '2026-11-27' },
+      procedimentos: [{ codigoTuss: termoTuss.codigo, quantidadeAutorizada: 1 }], requestId: pedido(11)
+    };
+    const aoMesmoTempo = await Promise.all([criarAutorizacao(a, dados), criarAutorizacao(a, dados)]);
+    assert.equal(aoMesmoTempo.filter(item => item.criado).length, 1);
+    const { id } = aoMesmoTempo[0].dados;
+    assert.equal(aoMesmoTempo[1].dados.id, id);
+    await assert.rejects(criarAutorizacao(a, { ...dados, requestId: pedido(12) }), { code: 'TISS_GUIA_DUPLICADA' });
+    await assert.rejects(consultarAutorizacao(b.clinicaId, id, {}), { code: 'TISS_AUTORIZACAO_NAO_ENCONTRADA' });
+    const sessao = { codigoTuss: termoTuss.codigo, dataRealizacao: '2026-11-27', referencia: 'sim:item-13', requestId: pedido(13) };
+    const corrida = await Promise.allSettled([
+      registrarSessao(a, id, 'realizacao', sessao),
+      registrarSessao(a, id, 'realizacao', { ...sessao, referencia: 'sim:item-14', requestId: pedido(14) })
+    ]);
+    const sucesso = corrida.find(item => item.status === 'fulfilled');
+    const falha = corrida.find(item => item.status === 'rejected');
+    assert.equal(sucesso.value.criado, true);
+    assert.equal(falha.reason.code, 'TISS_SESSOES_ESGOTADAS');
+    const outra = await criarAutorizacao(a, { ...dados, numeroGuia: 'SIM-002', requestId: pedido(15) });
+    await assert.rejects(registrarSessao(a, outra.dados.id, 'realizacao', {
+      ...sessao, referencia: sucesso.value.dados.referencia, requestId: pedido(16)
+    }), { code: 'TISS_REFERENCIA_DUPLICADA' });
+    const { sessaoId } = sucesso.value.dados;
+    await registrarSessao(a, id, 'comprovacao', { sessaoId, referencia: 'sim:comprovante', requestId: pedido(17) });
+    await registrarSessao(a, id, 'faturamento', { sessaoId, referencia: 'sim:cobranca:item-1', requestId: pedido(18) });
+    const registrada = await consultarAutorizacao(a.clinicaId, id, {});
+    assert.deepEqual(registrada.contagem, { autorizadas: 1, realizadas: 1, comprovadas: 1, faturadas: 1, disponiveis: 0 });
+  });
 });

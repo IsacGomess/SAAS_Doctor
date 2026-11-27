@@ -198,6 +198,13 @@ async function consultarTermo(versao, data, codigo) {
   };
 }
 
+async function consultarCodigosTuss(versao, data, codigos) {
+  await catalogoPublicado(versao);
+  const filtro = { ...campoTussNaData(versao, data), codigo: { $in: [...codigos] } };
+  const termos = await TermoTussTiss.find(filtro).select('codigo').read('primary').lean();
+  return termos.map(termo => termo.codigo);
+}
+
 async function validarTarifas({ regras, tarifas, catalogoTussVersao, vigencia }) {
   const codigos = new Set(tarifas.map(tarifa => tarifa.codigoTuss));
   const porProcedimento = regras.autorizacao === 'por_procedimento';
@@ -207,10 +214,11 @@ async function validarTarifas({ regras, tarifas, catalogoTussVersao, vigencia })
   if (tarifas.length && !catalogoTussVersao) {
     throw new ErroTiss(422, 'TISS_CATALOGO_NECESSARIO', 'Informe a versão da tabela TUSS das tarifas.');
   }
-  if (catalogoTussVersao) await catalogoPublicado(catalogoTussVersao);
-  if (!tarifas.length) return;
-  const filtro = { ...campoTussNaData(catalogoTussVersao, vigencia.inicio), codigo: { $in: [...codigos] } };
-  const termos = await TermoTussTiss.find(filtro).select('codigo').read('primary').lean();
+  if (!tarifas.length) {
+    if (catalogoTussVersao) await catalogoPublicado(catalogoTussVersao);
+    return;
+  }
+  const termos = await consultarCodigosTuss(catalogoTussVersao, vigencia.inicio, codigos);
   if (termos.length !== codigos.size) {
     throw new ErroTiss(422, 'TISS_TARIFA_TERMO_NAO_VIGENTE', 'Há tarifas com código TUSS indisponível na data inicial.');
   }
@@ -271,17 +279,28 @@ async function listarCoberturas(clinicaId, pacienteId, pagina) {
   return listar(CoberturaPacienteTiss, { clinicaId, pacienteId }, pagina, dadosCobertura);
 }
 
+async function contratoDaCobertura(clinicaId, cobertura, data) {
+  const contrato = await revisaoNaData(ContratoTissVersao, { clinicaId, codigo: cobertura.codigoContrato }, data);
+  if (!contrato || (cobertura.validadeCarteira && data > cobertura.validadeCarteira)) {
+    throw new ErroTiss(404, 'TISS_COBERTURA_NAO_VIGENTE', 'Cobertura indisponível na data solicitada.');
+  }
+  return contrato;
+}
+
+async function resolverCoberturaVigente(clinicaId, pacienteId, codigo, data) {
+  await exigirPaciente(clinicaId, pacienteId);
+  const cobertura = await revisaoNaData(CoberturaPacienteTiss, { clinicaId, pacienteId, codigo }, data);
+  if (!cobertura) throw new ErroTiss(404, 'TISS_COBERTURA_NAO_VIGENTE', 'Cobertura indisponível na data solicitada.');
+  const contrato = await contratoDaCobertura(clinicaId, cobertura, data);
+  return { cobertura, contrato };
+}
+
 async function consultarCobertura(clinicaId, pacienteId, codigo, query) {
   await exigirPaciente(clinicaId, pacienteId);
   const revisao = await detalharRevisao(CoberturaPacienteTiss, { clinicaId, pacienteId, codigo }, query);
   if (!revisao) throw new ErroTiss(404, 'TISS_COBERTURA_NAO_ENCONTRADA', 'Cobertura não encontrada no recorte solicitado.');
   const { doc, vigencia } = revisao;
-  if (query.data) {
-    const contrato = await revisaoNaData(ContratoTissVersao, { clinicaId, codigo: doc.codigoContrato }, query.data);
-    if (!contrato || (doc.validadeCarteira && query.data > doc.validadeCarteira)) {
-      throw new ErroTiss(404, 'TISS_COBERTURA_NAO_VIGENTE', 'Cobertura indisponível na data solicitada.');
-    }
-  }
+  if (query.data) await contratoDaCobertura(clinicaId, doc, query.data);
   return { ...dadosCobertura(doc), vigenciaEfetiva: vigencia };
 }
 
@@ -312,5 +331,5 @@ async function salvarCobertura(contexto, entrada) {
 
 module.exports = {
   listarCadastro, criarCadastro, listarContratos, consultarContrato, salvarContrato, consultarTarifa,
-  listarCoberturas, consultarCobertura, salvarCobertura, consultarTermo
+  listarCoberturas, consultarCobertura, salvarCobertura, consultarTermo, consultarCodigosTuss, resolverCoberturaVigente
 };

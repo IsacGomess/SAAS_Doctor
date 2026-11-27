@@ -4,7 +4,8 @@ const { Schema } = mongoose;
 
 const CAPACIDADES_TISS = Object.freeze({
   leitura: 'tiss.read',
-  configuracao: 'tiss.config.manage'
+  configuracao: 'tiss.config.manage',
+  autorizacoes: 'tiss.auth.manage'
 });
 const CAPACIDADES_VALIDAS = Object.values(CAPACIDADES_TISS);
 

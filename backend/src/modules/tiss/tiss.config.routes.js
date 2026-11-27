@@ -1,27 +1,19 @@
 const express = require('express');
 const { z } = require('zod');
 const { validateOrigin, doubleCsrfProtection } = require('../../middlewares/csrf.js');
-const { dataCalendario, codigoTuss22, versaoTuss } = require('./tiss.models.js');
-const { ErroTiss } = require('./tiss.service.js');
+const { codigoTuss22, versaoTuss } = require('./tiss.models.js');
+const { id, codigo, requestId, dia, pagina, validar, leitura, escrita } = require('./tiss.http.js');
 const {
   listarCadastro, criarCadastro, listarContratos, consultarContrato, salvarContrato, consultarTarifa,
   listarCoberturas, consultarCobertura, salvarCobertura, consultarTermo
 } = require('./tiss.config.service.js');
 
-const id = z.string().regex(/^[a-f0-9]{24}$/i).transform(v => v.toLowerCase());
-const codigo = z.string().trim().min(1).max(64).refine(v => !/[\/\\\x00-\x1f\x7f]/.test(v) && v !== '.' && v !== '..');
 const nome = z.string().trim().min(1).max(150);
-const requestId = z.uuid().transform(v => v.toLowerCase());
-const dia = z.string().refine(dataCalendario);
 const versao = z.number().int().positive();
 const vigencia = z.strictObject({ inicio: dia, fim: dia.nullable().default(null) })
   .refine(v => !v.fim || v.fim > v.inicio);
 const tuss = z.string().regex(codigoTuss22);
 const edicao = z.string().regex(versaoTuss);
-const pagina = z.strictObject({
-  cursor: id.optional(),
-  limite: z.string().regex(/^(?:[1-9]|[1-4]\d|50)$/).transform(Number).default(25)
-});
 const recorte = z.strictObject({
   data: dia.optional(),
   versao: z.string().regex(/^[1-9]\d*$/).transform(Number).pipe(versao).optional()
@@ -77,20 +69,6 @@ const coberturaRevisao = z.strictObject({
 
 const consultaTermo = z.strictObject({ versao: edicao, data: dia });
 const consultaTarifa = z.strictObject({ data: dia });
-
-function validar(schema, value) {
-  const resultado = schema.safeParse(value);
-  if (!resultado.success) throw new ErroTiss(400, 'TISS_ENTRADA_INVALIDA', 'Confira os dados da solicitação.');
-  return resultado.data;
-}
-
-function leitura(res, data) {
-  res.json({ success: true, data });
-}
-
-function escrita(res, { criado, dados }) {
-  res.status(criado ? 201 : 200).json({ success: true, data: dados });
-}
 
 function criarRotasConfiguracao(exigirConfiguracao) {
   const routes = express.Router();

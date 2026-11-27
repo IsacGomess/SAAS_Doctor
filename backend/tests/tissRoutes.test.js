@@ -1,5 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { createDecipheriv, createHmac } = require('node:crypto');
 const { IncomingMessage, ServerResponse } = require('node:http');
 const { Duplex } = require('node:stream');
 const express = require('express');
@@ -7,6 +8,7 @@ const cookieParser = require('cookie-parser');
 const jwt = require('jsonwebtoken');
 
 const createTissRoutes = require('../src/modules/tiss/tiss.routes.js');
+const { AutorizacaoTiss } = require('../src/modules/tiss/tiss.autorizacao.model.js');
 const {
   ConcessaoTiss, ConvenioOperadora, OperadoraTiss, EntidadeFaturadoraTiss, UnidadeExecutanteTiss,
   ContratoTissVersao, CoberturaPacienteTiss, CatalogoTussTiss, TermoTussTiss
@@ -41,6 +43,7 @@ function makeApp(enabled = true) {
   app.use(cookieParser());
   app.use(express.json({ limit: '1mb' }));
   app.use('/api/tiss', enabled ? createTissRoutes({ enabled: () => true }) : createTissRoutes());
+  app.use((req, res) => res.status(404).json({ code: 'ROTA_NAO_ENCONTRADA' }));
   return app;
 }
 
@@ -338,7 +341,8 @@ function atende(doc, filtro) {
     if (key === '$or') return esperado.some(subfiltro => atende(doc, subfiltro));
     const atual = propriedade(doc, key);
     if (esperado === null) return atual == null;
-    if (typeof esperado !== 'object') return atual === esperado;
+    if (typeof esperado !== 'object') return Array.isArray(atual) ? atual.includes(esperado) : atual === esperado;
+    if ('$nin' in esperado) return atual.every(valor => !esperado.$nin.includes(valor));
     if ('$lte' in esperado) return atual <= esperado.$lte;
     if ('$gte' in esperado) return atual >= esperado.$gte;
     if ('$gt' in esperado) return atual > esperado.$gt;
@@ -346,8 +350,16 @@ function atende(doc, filtro) {
   });
 }
 
+function chavesIguais(a, b, key) {
+  return Object.keys(key).every(campo => {
+    const valor = propriedade(a, campo);
+    const outro = propriedade(b, campo);
+    return Array.isArray(valor) ? valor.some(item => outro?.includes(item)) : valor === outro;
+  });
+}
+
 // The opt-in Mongo test exercises the persisted indexes independently of these query doubles.
-function persistenciaConfiguracao(t, model, docs = []) {
+function persistenciaConfiguracao(t, model, docs = [], defaults = {}) {
   const indices = model.schema.indexes().map(([key, options]) => ({ key, ...options }));
   function buscar(filtro, unico) {
     const resultado = docs.filter(doc => atende(doc, filtro));
@@ -356,6 +368,7 @@ function persistenciaConfiguracao(t, model, docs = []) {
     return {
       limit(n) { limite = n; return this; },
       select(campos) { selecao = campos; return this; },
+      schemaLevelProjections() { return this; },
       read() { return this; },
       sort(campos) {
         resultado.sort((a, b) => {
@@ -371,8 +384,8 @@ function persistenciaConfiguracao(t, model, docs = []) {
       async lean() {
         const projetado = resultado.slice(0, limite).map(doc => {
           const copia = { ...doc };
-          for (const campo of ['auditoria', 'documento', 'carteira']) {
-            if (!selecao.includes('+' + campo)) delete copia[campo];
+          for (const campo of ['auditoria', 'documento', 'carteira', 'senhaCifrada', 'eventos', 'chavesUnicas']) {
+            if (!selecao.includes('+' + campo) && !selecao.includes(campo + '.')) delete copia[campo];
           }
           return copia;
         });
@@ -386,10 +399,10 @@ function persistenciaConfiguracao(t, model, docs = []) {
   t.mock.method(model, 'create', async dados => {
     await new model(dados).validate();
     const chaves = indices.filter(indice => indice.unique && Object.keys(indice.key).every(campo => propriedade(dados, campo) !== undefined));
-    if (docs.some(doc => chaves.some(({ key }) => Object.keys(key).every(campo => propriedade(doc, campo) === propriedade(dados, campo))))) {
+    if (docs.some(doc => chaves.some(({ key }) => chavesIguais(doc, dados, key)))) {
       throw Object.assign(new Error('chave duplicada simulada'), { code: 11000 });
     }
-    const doc = { ...dados, _id: String(docs.length + 100).padStart(24, '0'), createdAt: '2026-11-27T12:00:00.000Z' };
+    const doc = { ...structuredClone(defaults), ...dados, _id: String(docs.length + 100).padStart(24, '0'), createdAt: '2026-11-27T12:00:00.000Z' };
     docs.push(doc);
     return doc;
   });
@@ -407,16 +420,16 @@ function prepararConfiguracao(t, options) {
   ]);
   const contratos = persistenciaConfiguracao(t, ContratoTissVersao);
   const coberturas = persistenciaConfiguracao(t, CoberturaPacienteTiss);
-  persistenciaConfiguracao(t, CatalogoTussTiss, [
+  const catalogos = persistenciaConfiguracao(t, CatalogoTussTiss, [
     { versao: EDICAO_TUSS, tabela: '22', fonte: 'https://ans.example.invalid/tuss.zip', sha256: 'a'.repeat(64), totalTermos: 1 }
   ]);
-  persistenciaConfiguracao(t, TermoTussTiss, [
+  const termos = persistenciaConfiguracao(t, TermoTussTiss, [
     { versao: EDICAO_TUSS, tabela: '22', codigo: CODIGO_TUSS, termo: 'Procedimento sintético', inicioVigencia: '2026-09-01',
       fimVigencia: '2026-12-31', fimImplantacao: '2026-10-01' }
   ]);
   const paciente = t.mock.method(Patient, 'findOne', filtro =>
     query(filtro.clinicaId === CLINICA_A && filtro._id === PACIENTE ? { _id: PACIENTE } : null));
-  return { entidades, contratos, coberturas, paciente };
+  return { entidades, contratos, coberturas, paciente, catalogos, termos };
 }
 
 function gravar(app, url, body, headers = { ...session(), origin: ORIGIN }) {
@@ -562,4 +575,208 @@ test('coberturas coexistem e a revisão preserva carteira, clínica e histórico
   assert.equal((await request(app, CONTRATOS + '/SIM-C')).status, 404);
   assert.equal((await request(app, COBERTURAS + '/A')).status, 404);
   assert.deepEqual(paciente.mock.calls.at(-1).arguments[0], { clinicaId: CLINICA_B, _id: PACIENTE });
+});
+
+test('autorizações exigem concessão própria e ficam desativadas com o módulo', { timeout: 4000 }, async t => {
+  setup(t);
+  const path = '/api/tiss/autorizacoes?data=2026-11-27';
+  assert.equal((await request(makeApp(false), path)).body.code, 'TISS_DESABILITADO');
+  assert.equal((await request(makeApp(), path)).status, 403);
+});
+
+const AUTORIZACOES = '/api/tiss/autorizacoes';
+const SOLICITANTE = '000000000000000000000021';
+const OUTRO_TUSS = '00123457';
+const autorizacao = {
+  pacienteId: PACIENTE, solicitanteId: SOLICITANTE, codigoCobertura: 'COB-SIM', codigoContrato: 'SIM-C',
+  numeroGuia: '000001', dataAutorizacao: '2026-11-01', vigencia: { inicio: '2026-11-01', fim: '2026-11-25' },
+  procedimentos: [{ codigoTuss: CODIGO_TUSS, quantidadeAutorizada: 1 }, { codigoTuss: OUTRO_TUSS, quantidadeAutorizada: 2 }],
+  requestId: solicitacao(41)
+};
+const sessaoRealizada = { codigoTuss: CODIGO_TUSS, dataRealizacao: '2026-11-25', referencia: 'execucao-sim:item-1', requestId: solicitacao(50) };
+
+function prepararAutorizacoes(t) {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-27T15:00:00.000Z') });
+  const config = prepararConfiguracao(t, { capacidades: ['tiss.read', 'tiss.auth.manage'] });
+  config.contratos.push({ ...dadosContrato, clinicaId: CLINICA_A, codigo: 'SIM-C', versao: 1 });
+  config.coberturas.push({
+    clinicaId: CLINICA_A, pacienteId: PACIENTE, codigo: 'COB-SIM', codigoContrato: 'SIM-C', versao: 1,
+    vigencia: { inicio: '2026-11-01', fim: null }, validadeCarteira: '2026-12-10'
+  });
+  config.termos.push({ ...config.termos[0], codigo: OUTRO_TUSS });
+  const solicitante = t.mock.method(User, 'findOne', filtro =>
+    query(filtro._id === SOLICITANTE && filtro.clinicaId === CLINICA_A && filtro.isActive && filtro.role.$in.includes('fisioterapeuta')
+      ? { _id: SOLICITANTE } : null));
+  const docs = persistenciaConfiguracao(t, AutorizacaoTiss, [], { revisao: 0, eventos: [] });
+  const update = t.mock.method(AutorizacaoTiss, 'updateOne', async (filtro, alteracao) => {
+    const doc = docs.find(item => atende(item, filtro));
+    if (!doc) return { modifiedCount: 0 };
+    const eventos = [...doc.eventos, alteracao.$push.eventos];
+    const chaves = alteracao.$push.chavesUnicas.$each;
+    if (docs.some(item => item._id !== doc._id && item.clinicaId === doc.clinicaId && item.chavesUnicas.some(chave => chaves.includes(chave)))) {
+      throw Object.assign(new Error('chave multikey duplicada simulada'), { code: 11000 });
+    }
+    const atualizado = { ...doc, eventos, revisao: doc.revisao + alteracao.$inc.revisao, chavesUnicas: [...doc.chavesUnicas, ...chaves] };
+    Object.assign(doc, atualizado);
+    return { modifiedCount: 1 };
+  });
+  return { ...config, docs, solicitante, update };
+}
+
+test('autorização valida escopo, catálogo e credenciamento e deduplica a guia', { timeout: 4000 }, async t => {
+  const { docs, solicitante: consultaSolicitante } = prepararAutorizacoes(t);
+  const app = makeApp();
+  assert.equal((await gravar(app, AUTORIZACOES, autorizacao, { ...session({ csrf: false }), origin: ORIGIN })).status, 403);
+  assert.equal((await gravar(app, AUTORIZACOES, { ...autorizacao, clinicaId: CLINICA_B })).status, 400);
+  assert.equal((await gravar(app, AUTORIZACOES, { ...autorizacao, dataAutorizacao: '2026-11-28' })).body.code, 'TISS_DATA_FUTURA');
+  assert.equal((await gravar(app, AUTORIZACOES, { ...autorizacao, codigoContrato: 'OUTRO' })).body.code, 'TISS_AUTORIZACAO_CONTRATO_DIVERGENTE');
+  assert.equal((await gravar(app, AUTORIZACOES, { ...autorizacao, codigoCobertura: 'OUTRA' })).body.code, 'TISS_COBERTURA_NAO_VIGENTE');
+  assert.equal((await gravar(app, AUTORIZACOES, { ...autorizacao, solicitanteId: ATOR })).body.code, 'TISS_SOLICITANTE_NAO_ENCONTRADO');
+  const [primeiro, segundo] = autorizacao.procedimentos;
+  assert.equal((await gravar(app, AUTORIZACOES, { ...autorizacao, procedimentos: [primeiro, primeiro] })).status, 400);
+  assert.equal((await gravar(app, AUTORIZACOES, { ...autorizacao, procedimentos: [{ ...primeiro, quantidadeAutorizada: 1000 }, segundo] })).status, 400);
+  assert.equal((await gravar(app, AUTORIZACOES, { ...autorizacao, procedimentos: [{ ...primeiro, codigoTuss: '00999999' }] })).body.code, 'TISS_AUTORIZACAO_PROCEDIMENTO_INVALIDO');
+  assert.equal(docs.length, 0);
+
+  const criada = await gravar(app, AUTORIZACOES, autorizacao);
+  assert.equal(criada.status, 201);
+  assert.equal(criada.body.data.coberturaVersao, 1);
+  assert.equal(criada.body.data.contratoVersao, 1);
+  assert.equal(criada.body.data.numeroGuia, '000001');
+  assert.equal(criada.body.data.registradoPor, ATOR);
+  assert.equal(consultaSolicitante.mock.calls.at(-1).arguments[0].clinicaId, CLINICA_A);
+  assert.deepEqual((await gravar(app, AUTORIZACOES, { ...autorizacao, procedimentos: [segundo, primeiro] })).body, criada.body);
+  assert.equal((await gravar(app, AUTORIZACOES, { ...autorizacao, numeroGuia: '000002' })).body.code, 'TISS_SOLICITACAO_DIVERGENTE');
+  assert.equal((await gravar(app, AUTORIZACOES, { ...autorizacao, requestId: solicitacao(42) })).body.code, 'TISS_GUIA_DUPLICADA');
+  assert.equal(docs.length, 1);
+
+  User.findById.mock.mockImplementation(() => ({
+    select: async () => ({ _id: ATOR, clinicaId: CLINICA_B, isActive: true, tokenVersion: 1, role: 'administrador' })
+  }));
+  assert.equal((await request(app, AUTORIZACOES + '/' + criada.body.data.id)).status, 404);
+  assert.equal((await gravar(app, AUTORIZACOES + '/' + criada.body.data.id + '/sessoes', sessaoRealizada)).status, 404);
+  assert.deepEqual((await request(app, AUTORIZACOES + '?pacienteId=' + PACIENTE)).body.data.itens, []);
+});
+
+test('senha da autorização é cifrada, autenticada pelo escopo e excluída das respostas', { timeout: 4000 }, async t => {
+  const { docs } = prepararAutorizacoes(t);
+  const app = makeApp();
+  const senha = ' SENHA-SIM-001 ';
+  const entrada = { ...autorizacao, senha };
+  delete process.env.TISS_AUTORIZACAO_KEY;
+  t.after(() => { delete process.env.TISS_AUTORIZACAO_KEY; });
+  assert.equal((await gravar(app, AUTORIZACOES, entrada)).body.code, 'TISS_CHAVE_AUTORIZACAO_INDISPONIVEL');
+  assert.equal(docs.length, 0);
+  const chave = Buffer.alloc(32, 17);
+  process.env.TISS_AUTORIZACAO_KEY = chave.toString('base64');
+  const criada = await gravar(app, AUTORIZACOES, entrada);
+  assert.equal(criada.status, 201);
+  assert.equal(Object.hasOwn(docs[0], 'senha'), false);
+  assert.equal(JSON.stringify(criada.body).includes('senha'), false);
+  const { nonce, tag, valor } = docs[0].senhaCifrada;
+  const chaveDaCifra = createHmac('sha256', chave).update('MED1 TISS autorizacao v1 cifra').digest();
+  const cifra = createDecipheriv('aes-256-gcm', chaveDaCifra, Buffer.from(nonce, 'base64'));
+  cifra.setAAD(Buffer.from(JSON.stringify([CLINICA_A, PACIENTE, autorizacao.numeroGuia])));
+  cifra.setAuthTag(Buffer.from(tag, 'base64'));
+  assert.equal(cifra.update(valor, 'base64', 'utf8') + cifra.final('utf8'), senha);
+  const repetida = await gravar(app, AUTORIZACOES, entrada);
+  assert.equal(repetida.status, 200);
+  assert.deepEqual(repetida.body, criada.body);
+  const detalhe = await request(app, AUTORIZACOES + '/' + criada.body.data.id);
+  assert.equal(JSON.stringify(detalhe.body).includes(valor), false);
+  assert.equal(JSON.stringify(detalhe.body).includes(docs[0].auditoria.hash), false);
+});
+
+test('sessões têm rastreabilidade, sequência e alertas sem consumir duas vezes o saldo', { timeout: 4000 }, async t => {
+  const { docs } = prepararAutorizacoes(t);
+  const app = makeApp();
+  const criada = await gravar(app, AUTORIZACOES, autorizacao);
+  const detalhe = AUTORIZACOES + '/' + criada.body.data.id;
+  const sessoes = detalhe + '/sessoes';
+  assert.equal((await gravar(app, sessoes, { ...sessaoRealizada, codigoTuss: '00999999' })).body.code, 'TISS_SESSAO_PROCEDIMENTO');
+  assert.equal((await gravar(app, sessoes, { ...sessaoRealizada, dataRealizacao: '2026-11-26' })).body.code, 'TISS_SESSAO_FORA_DA_VIGENCIA');
+  const feita = await gravar(app, sessoes, sessaoRealizada);
+  assert.equal(feita.status, 201);
+  const repetida = await gravar(app, sessoes, sessaoRealizada);
+  assert.equal(repetida.status, 200);
+  assert.deepEqual(repetida.body, feita.body);
+  assert.equal((await gravar(app, sessoes, { ...sessaoRealizada, dataRealizacao: '2026-11-24' })).body.code, 'TISS_SOLICITACAO_DIVERGENTE');
+  assert.equal((await gravar(app, sessoes, { ...sessaoRealizada, referencia: 'execucao-sim:item-2', requestId: solicitacao(51) })).body.code, 'TISS_SESSOES_ESGOTADAS');
+
+  const ref = sessoes + '/' + feita.body.data.sessaoId;
+  const faturada = { referencia: 'guia-externa:linha-01', requestId: solicitacao(53) };
+  assert.equal((await gravar(app, ref + '/faturamento', faturada)).body.code, 'TISS_SESSAO_ESTADO');
+  assert.equal((await gravar(app, ref + '/comprovacao', { referencia: 'comprovante-sim', requestId: solicitacao(52) })).status, 201);
+  assert.equal((await gravar(app, ref + '/faturamento', faturada)).status, 201);
+  assert.equal((await gravar(app, ref + '/faturamento', faturada)).status, 200);
+  assert.equal((await gravar(app, ref + '/comprovacao', { referencia: 'outro-comprovante', requestId: solicitacao(54) })).body.code, 'TISS_SESSAO_ESTADO');
+  assert.equal(docs[0].revisao, 3);
+
+  const data = (await request(app, detalhe + '?data=2026-11-25')).body.data;
+  assert.equal(data.vigenteNaData, true);
+  assert.deepEqual(data.contagem, { autorizadas: 3, realizadas: 1, comprovadas: 1, faturadas: 1, disponiveis: 2 });
+  assert.deepEqual(data.alertas, {
+    vencida: false, venceEmBreve: true, diasParaVencer: 0, esgotada: false, procedimentosEsgotados: [CODIGO_TUSS]
+  });
+  assert.equal(data.sessoes[0].realizacao.referencia, sessaoRealizada.referencia);
+  assert.equal(data.sessoes[0].faturamento.referencia, faturada.referencia);
+  assert.equal(data.sessoes[0].comprovacao.registradoPor, ATOR);
+  assert.equal(JSON.stringify(data).includes('auditoria'), false);
+  const lista = (await request(app, AUTORIZACOES + '?pacienteId=' + PACIENTE)).body.data.itens[0];
+  assert.equal(lista.alertas.vencida, true);
+  assert.deepEqual(lista.contagem, data.contagem);
+  assert.equal(Object.hasOwn(lista, 'sessoes'), false);
+  const outras = await Promise.all([55, 56].map(numero => gravar(app, sessoes, {
+    ...sessaoRealizada, codigoTuss: OUTRO_TUSS, referencia: 'execucao-sim:item-' + numero, requestId: solicitacao(numero)
+  })));
+  assert.deepEqual(outras.map(res => res.status), [201, 201]);
+  const esgotada = (await request(app, detalhe + '?data=2026-11-25')).body.data;
+  assert.equal(esgotada.alertas.esgotada, true);
+  assert.deepEqual(esgotada.alertas.procedimentosEsgotados, [CODIGO_TUSS, OUTRO_TUSS]);
+  assert.deepEqual(esgotada.contagem, { autorizadas: 3, realizadas: 3, comprovadas: 1, faturadas: 1, disponiveis: 0 });
+});
+
+test('corridas por saldo e referência mantêm só uma sessão mesmo entre autorizações', { timeout: 4000 }, async t => {
+  const { docs } = prepararAutorizacoes(t);
+  const app = makeApp();
+  const primeira = await gravar(app, AUTORIZACOES, autorizacao);
+  const segunda = await gravar(app, AUTORIZACOES, { ...autorizacao, numeroGuia: '000002', requestId: solicitacao(42) });
+  const urlA = AUTORIZACOES + '/' + primeira.body.data.id + '/sessoes';
+  const urlB = AUTORIZACOES + '/' + segunda.body.data.id + '/sessoes';
+  const simultaneas = await Promise.all([
+    gravar(app, urlA, sessaoRealizada),
+    gravar(app, urlA, { ...sessaoRealizada, referencia: 'execucao-sim:item-2', requestId: solicitacao(51) })
+  ]);
+  assert.deepEqual(simultaneas.map(res => res.status).sort(), [201, 409]);
+  assert.equal(simultaneas.find(res => res.status === 409).body.code, 'TISS_SESSOES_ESGOTADAS');
+  const gravada = simultaneas.find(res => res.status === 201).body.data;
+  assert.equal((await gravar(app, urlB, { ...sessaoRealizada, referencia: gravada.referencia, requestId: solicitacao(55) })).body.code, 'TISS_REFERENCIA_DUPLICADA');
+  assert.equal(docs[0].eventos.length, 1);
+  assert.equal(docs[1].eventos.length, 0);
+
+  const nova = { ...sessaoRealizada, referencia: 'execucao-sim:item-3', requestId: solicitacao(56) };
+  const repeticoes = await Promise.all([gravar(app, urlB, nova), gravar(app, urlB, nova)]);
+  assert.deepEqual(repeticoes.map(res => res.status).sort(), [200, 201]);
+  assert.deepEqual(repeticoes[0].body, repeticoes[1].body);
+  assert.equal(docs[1].eventos.length, 1);
+  assert.equal((await gravar(app, urlA, nova)).body.code, 'TISS_SOLICITACAO_DIVERGENTE');
+});
+
+test('realização valida o TUSS do contrato na data do atendimento e registra a edição e as versões', { timeout: 4000 }, async t => {
+  const { contratos, catalogos, termos } = prepararAutorizacoes(t);
+  const app = makeApp();
+  const criada = await gravar(app, AUTORIZACOES, autorizacao);
+  assert.equal(criada.status, 201);
+  assert.equal(criada.body.data.catalogoTussVersao, EDICAO_TUSS);
+  const edicaoSeguinte = '202610';
+  catalogos.push({ ...catalogos[0], versao: edicaoSeguinte });
+  termos.push({ ...termos[0], versao: edicaoSeguinte, fimVigencia: '2026-11-20' });
+  contratos.push({ ...contratos[0], versao: 2, catalogoTussVersao: edicaoSeguinte, vigencia: { inicio: '2026-11-19', fim: null } });
+  const url = AUTORIZACOES + '/' + criada.body.data.id + '/sessoes';
+  assert.equal((await gravar(app, url, sessaoRealizada)).body.code, 'TISS_AUTORIZACAO_PROCEDIMENTO_INVALIDO');
+  const aceita = await gravar(app, url, { ...sessaoRealizada, dataRealizacao: '2026-11-20' });
+  assert.equal(aceita.status, 201);
+  assert.equal(aceita.body.data.catalogoTussVersao, edicaoSeguinte);
+  assert.equal(aceita.body.data.contratoVersao, 2);
+  assert.equal(aceita.body.data.coberturaVersao, 1);
 });

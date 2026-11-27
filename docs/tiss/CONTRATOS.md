@@ -4,7 +4,7 @@ A fundação usa o Express e o MongoDB do MED1. O namespace `/api/tiss` fica atr
 
 ## API implementada
 
-O namespace responde `404 TISS_DESABILITADO` por padrão. Quando `TISS_ENABLED=true`, todas as rotas exigem sessão válida, vínculo com clínica, assinatura ativa segundo a política atual do MED1 e uma concessão ativa `tiss.read` na clínica. Concessão ambígua é recusada. As respostas usam `Cache-Control: private, no-store`. As capacidades anunciadas cobrem a fundação.
+O namespace responde `404 TISS_DESABILITADO` por padrão. Quando `TISS_ENABLED=true`, todas as rotas exigem sessão válida, vínculo com clínica, assinatura ativa segundo a política atual do MED1 e uma concessão ativa `tiss.read` na clínica. Concessão ambígua é recusada. As respostas usam `Cache-Control: private, no-store`.
 
 | Operação | Contrato | Resultado |
 | --- | --- | --- |
@@ -57,6 +57,27 @@ python3 backend/scripts/preparar-tuss22.py /caminho/Padrao_TISS_Representacao_de
 
 O comando trabalha localmente com arquivos. Para publicar uma edição em futura rotina controlada, valide todos os termos e seus totais após o provisionamento dos índices. Disponibilize primeiro os termos e registre o manifesto da edição por último. A consulta exige esse manifesto. A parcela pública de TUSS fica separada das tarifas de cada clínica.
 
+## Autorizações e sessões
+
+Os caminhos são relativos a `/api/tiss`. Todas as rotas de autorizações exigem `tiss.read` e `tiss.auth.manage`. Cada gravação passa por Origin e CSRF e recebe `requestId` UUID. A clínica é determinada pela sessão. A gravação retorna `201` e uma repetição idêntica retorna o mesmo registro em `200`. Reutilizar o UUID para outros dados ou outra autorização na mesma operação retorna `409`.
+
+| Operação | Entrada e resultado |
+| --- | --- |
+| `POST /autorizacoes` | `pacienteId`, `solicitanteId`, `codigoCobertura`, `codigoContrato`, `numeroGuia`, `senha` se emitida, `dataAutorizacao`, `vigencia` com `inicio` e `fim` e `procedimentos` com `{ codigoTuss, quantidadeAutorizada }`. Retorna identidade, versões, quantidades concedidas e autoria. |
+| `GET /autorizacoes` | Filtro opcional `pacienteId`, `cursor`, `limite` de 1 a 50 e `data` para os alertas. Retorna `{ itens, proximoCursor }`. |
+| `GET /autorizacoes/:id` | Retorna quantidades totais e por procedimento, alertas e histórico das sessões com autoria e referências. `data` é opcional. |
+| `POST /autorizacoes/:id/sessoes` | `codigoTuss`, `dataRealizacao` e `referencia` da execução confirmada. Retorna o ID individual da sessão e as revisões aplicadas. |
+| `POST /autorizacoes/:id/sessoes/:sessaoId/comprovacao` | `referencia` do comprovante. Registra evidência de uma sessão realizada. Um comprovante pode referir-se a mais de uma sessão. |
+| `POST /autorizacoes/:id/sessoes/:sessaoId/faturamento` | `referencia` da linha de cobrança já efetuada. Registra o fato para uma sessão comprovada. Um documento de cobrança com várias sessões usa uma referência por linha. |
+
+A criação resolve paciente, cobertura e profissional solicitante ativo na clínica e usa o contrato vigente no início do período. Os procedimentos precisam constar na edição publicada da tabela 22 configurada no contrato. Cada código aparece uma vez e a autorização comporta até 1.000 sessões somadas. A identificação da guia é única por clínica, operadora e código do prestador. A autorização mantém as versões de contrato, cobertura e TUSS usadas no cadastro. A senha fica cifrada com AES-256-GCM fora das projeções e respostas. Quando informada, exige `TISS_AUTORIZACAO_KEY` com 32 bytes aleatórios em Base64, fornecidos por um gerenciador de segredos. A cifra e o verificador HMAC de idempotência têm chaves derivadas distintas. A rotação da chave requer um procedimento que preserve os registros e replays da versão anterior.
+
+A realização consome uma unidade do procedimento e exige uma data já ocorrida dentro da vigência da autorização. O último dia da autorização é inclusivo. `fim: null` representa autorização sem prazo declarado. A operação confere cobertura, credenciamento e TUSS do contrato vigente no dia e registra suas versões no evento. As referências de execução são únicas por item ou sessão na clínica. Se o mesmo encontro tiver vários procedimentos, cada item tem uma referência própria. Comprovação e registro de cobrança seguem em sequência e podem ser registrados depois do vencimento. A cobrança local registra a referência de uma operação já efetuada. Emissão e reapresentação pertencem às próximas etapas.
+
+`disponiveis` é a quantidade concedida ainda sem realização, inclusive para lançamentos retroativos válidos. `vigenteNaData` e `alertas` indicam separadamente vencimento, proximidade de até sete dias e esgotamento total ou por procedimento. `data` altera o recorte da vigência e dos alertas. As quantidades refletem os eventos registrados. O fuso de referência para o dia atual é `America/Recife`.
+
+A autorização e seus eventos são persistidos em um documento. A atualização condicionada à revisão acrescenta o evento e as chaves na mesma operação. A chave única multikey por clínica veda duplicidade de execução, linha de cobrança e solicitação entre documentos. O filtro veda repetições no mesmo documento. As quantidades são calculadas da sequência registrada. A autorização atual tem histórico de acréscimos e não oferece estorno ou alteração retroativa de sessões pela API. O piloto deve definir tratamento de correções e cancelamentos antes de habilitar a operação.
+
 ## Dados e provisionamento
 
 | Modelo | Identidade e regra |
@@ -68,6 +89,7 @@ O comando trabalha localmente com arquivos. Para publicar uma edição em futura
 | `ContratoTissVersao` | Código e versão por clínica, com referências, regras e tarifas vigentes daquela revisão. |
 | `CoberturaPacienteTiss` | Código e versão por clínica e paciente, com contrato, vigência e carteira. O mesmo paciente pode ter mais de uma cobertura. |
 | `CatalogoTussTiss` e `TermoTussTiss` | Manifesto por edição e tabela, e termos por edição, tabela e código. Armazenam o catálogo público independente das tarifas contratuais. |
+| `AutorizacaoTiss` | Guia por clínica e credenciamento, pacientes e revisões vinculados, procedimentos concedidos, histórico de eventos com autoria e chaves de unicidade por clínica. |
 
 A criação automática de coleções e índices permanece desabilitada nos modelos TISS. O provisionamento deve criar e conferir os índices em ambiente isolado, inclusive catálogo, concessões e vínculo. A conta do aplicativo precisa consultar os índices exigidos. O procedimento de teste isolado está no [registro de progresso](README.md). A preparação futura das guias precisa selecionar uma cobertura explícita na ocorrência e fixar as revisões utilizadas no registro de cobrança.
 
@@ -77,7 +99,7 @@ A criação automática de coleções e índices permanece desabilitada nos mode
 
 **Atendimento e evolução.** O domínio assistencial confirma o episódio e seus itens estruturados. Contrato proposto da projeção de saída `{ clinicaId, episodioId, revisao, pacienteId, solicitanteId, executanteId, realizadoEm, fuso, agendamentoId?, itens: [{ itemId, tabela, codigo, quantidade, realizadoEm }] }`. A leitura é paginada e retorna revisões confirmadas da clínica. A preparação TISS é idempotente por episódio e revisão. Uma revisão clínica revalida guias abertas e preserva os snapshots emitidos. O fluxo clínico confirma e grava o realizado com o faturamento indisponível. O TISS recebe o mínimo fiscal e não deriva execução de texto de evolução ou de estado da agenda.
 
-**Autorizações.** Um registro manual documenta origem, escopo, validade, cobertura e quantidade autorizada. Cada sessão confirmada tem sua própria linha rastreável. A reserva por autorização e item será feita junto da reserva de cobrança para impedir consumo duplicado e preservar desistências e estornos. A clínica confirma exigência e janela por contrato. O TISS não completa senhas, datas ou apontamentos assistenciais ausentes.
+**Autorizações.** O adaptador futuro deve receber apenas sessões confirmadas com `{ clinicaId, pacienteId, episodioId, revisao, sessaoOrigemId, codigoTuss, realizadoEm, fuso, agendamentoId? }`. `sessaoOrigemId` é estável entre reprocessamentos do mesmo item executado e tem namespace próprio no TISS. A revisão assistencial e o identificador de agenda servem à rastreabilidade. O adaptador resolve a autorização elegível na clínica e aplica as mesmas regras de data e saldo. A confirmação assistencial segue independente da gravação TISS. A reserva e o estorno da cobrança serão tratados pelo fluxo de lotes com referência à sessão já registrada.
 
 **Emissão e conciliação.** Planejar operações de previsão e emissão por perfil compatível com revisão e idempotência. A divisão organiza guias em lotes XML pequenos e mantém a remessa ZIP como agrupamento configurável. Lote, arquivos e protocolo têm identidades separadas. XML/TUSS e regras de negócio terão validação versionada, histórico imutável e controle de download. O espelho PDF individual e consolidado usa a revisão faturada. Eventos manuais de envio, protocolo, aceitação ou rejeição e pagamentos operam sobre IDs de lote e guia ou item e preservam bruto, glosa e retenções efetivas separados do líquido. Estorno é evento compensatório auditável referenciado à baixa original.
 
