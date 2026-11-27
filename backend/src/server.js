@@ -45,6 +45,7 @@ const waitingLineRoutes = require('./modules/waiting-line/waiting-line.routes.js
 const appointmentRoutes = require('./modules/appointments/appointment.routes.js');
 const reportsRoutes = require('./modules/reports/report.routes.js');
 const billingRoutes = require('./modules/billing/billing.routes.js');
+const createTissRoutes = require('./modules/tiss/tiss.routes.js');
 const billingController = require('./modules/billing/billing.controller.js');
 const Subscription = require('./modules/billing/subscription.model.js');
 const ProcessedWebhookEvent = require('./modules/billing/processed-webhook-event.model.js');
@@ -85,6 +86,7 @@ app.use('/api/waiting-line', waitingLineRoutes);
 app.use('/api/appointments', appointmentRoutes);
 app.use('/api/reports', reportsRoutes);
 app.use('/api/billing', billingRoutes);
+app.use('/api/tiss', createTissRoutes());
 app.get('/health', (req, res) => {
   res.status(200).json({
     status: 'ok'
