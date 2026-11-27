@@ -12,6 +12,14 @@ Pesquisa complementar de 27/11/2026. A matriz e a edição usadas no planejament
 | Amil e Unimed Central RS | A Amil documenta fluxo de protocolo e fechamento. A Unimed diferencia arquivo recebido de processamento e admite tratar individualmente guias rejeitadas em determinados fluxos. [Manual Amil, pp. 23–24](https://credenciado.amil.com.br/gerdoc/1573156786263manual_faturamento_eletronico_amil_v3_%281%29.pdf) · [Unimed Central RS](https://www.unimed.coop.br/site/pt/web/centralrs/gest%C3%A3o-de-documentos) |
 | Luminar e BC Saúde | O manual Luminar discrimina bruto, glosa, ajustes, tributos e líquido. A orientação BC Saúde depende do cadastro e distingue faturamento pelo bruto e pelo líquido. Confirmar critérios com a operação antes de automatizar cálculo ou emissão fiscal. [Luminar, pp. 17 e 20](https://luminarsaude.org.br/wp-content/uploads/2026/01/FATURAMENTOPRESTADORPFEPJ.pdf) · [BC Saúde](https://www.bcb.gov.br/content/acessoinformacao/bcsaude_docs/prestador_faq_manuais/FAQ_BC_Saude_Prestadores.pdf) |
 
+## Perfil GEAP na integração assistencial
+
+O acervo disponível para esta etapa contém a matriz SP/SADT do MED1 e as fontes públicas. O confronto com o XML e o espelho citados depende da extração desidentificada. As verificações do incremento usam fixtures sintéticas.
+
+- O manual separa digitação, impressão da guia, XML e processamento do lote. A origem consultável preserva beneficiário, solicitante da autorização, executante, credenciamento, identificação da unidade e linhas reais em campos distintos para o futuro snapshot comum ao XML e ao espelho. CBO, número da guia do prestador, identificação RN e demais campos condicionais continuam com suas origens explícitas para homologação. [Manual GEAP, seções 5.3 e 5.7](https://www.geap.org.br/wp-content/uploads/Manual-do-Prestador-TMS-1-1-1.pdf)
+- Para tratamento seriado, a GEAP orienta aguardar a conclusão do total autorizado antes do faturamento. As quantidades realizadas por procedimento e a identidade de cada sessão dão base a essa conferência. A regra deve ser parametrizada no perfil aplicável na etapa de emissão. [Comunicado de tratamento seriado](https://www.geap.org.br/comunicado/faturamento-de-guias-sadt-tratamento-seriado/)
+- A documentação comprobatória de cada guia tem fluxo e prazo próprios. O comunicado de 18/11/2026 indica até três dias úteis após o envio do XML nas condições contratuais descritas. O espelho da guia e o PDF comprobatório têm papéis distintos. A futura remessa deve rastrear envio e requisitos de cada guia. [Comunicado de anexos](https://www.geap.org.br/comunicado/comunicado-anexo-de-contas/)
+
 ## Decisões para homologar
 
 1. Definir por contrato versão, agrupadores, janela, quantidade, limite em bytes, tipo de remessa, documentos exigidos e momento de obtenção do protocolo. Validar separadamente o lote TISS, o ZIP que pode conter vários XMLs e o espelho PDF.

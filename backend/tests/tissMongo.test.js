@@ -9,8 +9,13 @@ const { setTimeout: sleep } = require('node:timers/promises');
 const mongoose = require('mongoose');
 const User = require('../src/modules/users/user.model.js');
 const Patient = require('../src/modules/patients/patient.model.js');
+const Evolution = require('../src/modules/patients/evolution.model.js');
+const Appointment = require('../src/modules/appointments/appointment.model.js');
+const Clinica = require('../src/modules/clinics/clinic.model.js');
+const { ExecucaoAssistencial } = require('../src/modules/patients/execucao.model.js');
+const { confirmarExecucao, listarExecucoesConvenio } = require('../src/modules/patients/execucao.service.js');
 const { AutorizacaoTiss } = require('../src/modules/tiss/tiss.autorizacao.model.js');
-const { consultarAutorizacao, criarAutorizacao, registrarSessao } = require('../src/modules/tiss/tiss.autorizacao.service.js');
+const { consultarAutorizacao, criarAutorizacao, registrarSessao, registrarSessaoAssistencial } = require('../src/modules/tiss/tiss.autorizacao.service.js');
 const {
   OperadoraTiss, ConcessaoTiss, ConvenioOperadora, EntidadeFaturadoraTiss, UnidadeExecutanteTiss,
   ContratoTissVersao, CoberturaPacienteTiss, CatalogoTussTiss, TermoTussTiss
@@ -142,7 +147,7 @@ test('MongoDB descartável impõe unicidade por clínica e preserva cadastros le
   await instanciarMongo(t);
   const modelos = [
     OperadoraTiss, ConcessaoTiss, ConvenioOperadora, EntidadeFaturadoraTiss, UnidadeExecutanteTiss,
-    ContratoTissVersao, CoberturaPacienteTiss, CatalogoTussTiss, TermoTussTiss, AutorizacaoTiss
+    ContratoTissVersao, CoberturaPacienteTiss, CatalogoTussTiss, TermoTussTiss, AutorizacaoTiss, ExecucaoAssistencial
   ];
   const a = { clinicaId: '000000000000000000000001', usuarioId: '000000000000000000000003' };
   const b = { ...a, clinicaId: '000000000000000000000002' };
@@ -217,8 +222,8 @@ test('MongoDB descartável impõe unicidade por clínica e preserva cadastros le
   await t.test('autorizações e sessões disputam a última sessão sem exceder saldo ou repetir referência', async t => {
     t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-27T15:00:00.000Z') });
     const objetoId = valor => new mongoose.Types.ObjectId(valor);
-    await Patient.collection.insertOne({ _id: objetoId(cobertura.pacienteId), clinicaId: objetoId(a.clinicaId) });
-    await User.collection.insertOne({ _id: objetoId(a.usuarioId), clinicaId: objetoId(a.clinicaId), role: 'fisioterapeuta', isActive: true });
+    await Patient.collection.insertOne({ _id: objetoId(cobertura.pacienteId), clinicaId: objetoId(a.clinicaId), name: 'Paciente sintético' });
+    await User.collection.insertOne({ _id: objetoId(a.usuarioId), clinicaId: objetoId(a.clinicaId), role: 'fisioterapeuta', isActive: true, name: 'Executante sintético' });
     const pedido = numero => '00000000-0000-4000-8000-' + String(numero).padStart(12, '0');
     const dados = {
       pacienteId: cobertura.pacienteId, solicitanteId: a.usuarioId, codigoCobertura: atual.codigo, codigoContrato: contrato.codigo,
@@ -249,5 +254,46 @@ test('MongoDB descartável impõe unicidade por clínica e preserva cadastros le
     await registrarSessao(a, id, 'faturamento', { sessaoId, referencia: 'sim:cobranca:item-1', requestId: pedido(18) });
     const registrada = await consultarAutorizacao(a.clinicaId, id, {});
     assert.deepEqual(registrada.contagem, { autorizadas: 1, realizadas: 1, comprovadas: 1, faturadas: 1, disponiveis: 0 });
+  });
+
+  await t.test('agenda tem uma execução por vínculo e o TISS preserva a sessão quando a origem é cancelada', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-27T15:00:00.000Z') });
+    await Clinica.create({ _id: a.clinicaId, name: 'Clínica sintética', donoId: a.usuarioId });
+    const agenda = await Appointment.create({
+      patientId: cobertura.pacienteId, profissionalId: a.usuarioId, clinicaId: a.clinicaId,
+      appointmentDate: new Date('2026-11-27T11:30:00Z'), status: 'confirmado'
+    });
+    const origem = { patientId: cobertura.pacienteId, belongsTo: a.usuarioId, clinicaId: a.clinicaId,
+      signingRecord: { completed: true, completedAt: new Date('2026-11-27T14:00:00Z') } };
+    const evolucoes = await Evolution.create([origem, origem]);
+    const execucao = {
+      modalidade: 'convenio', dataRealizacao: '2026-11-27', agendamentoId: String(agenda._id),
+      itens: [{ codigoTuss: termoTuss.codigo, horaInicial: '08:30:00', horaFinal: '09:00:00' }]
+    };
+    const execucoes = await Promise.allSettled(evolucoes.map(evolucao => confirmarExecucao(
+      { clinicaId: a.clinicaId, executanteId: a.usuarioId }, { pacienteId: cobertura.pacienteId, evolucaoId: String(evolucao._id) }, execucao
+    )));
+    assert.equal(execucoes.filter(item => item.status === 'fulfilled').length, 1);
+    assert.equal(execucoes.find(item => item.status === 'rejected').reason.code, 'EXECUCAO_AGENDAMENTO_JA_VINCULADO');
+    const { dados } = execucoes.find(item => item.status === 'fulfilled').value;
+    const autorizacao = await criarAutorizacao(a, {
+      pacienteId: cobertura.pacienteId, solicitanteId: a.usuarioId, codigoCobertura: atual.codigo, codigoContrato: contrato.codigo,
+      numeroGuia: 'SIM-003', dataAutorizacao: '2026-11-01', vigencia: { inicio: '2026-11-01', fim: '2026-11-27' },
+      procedimentos: [{ codigoTuss: termoTuss.codigo, quantidadeAutorizada: 1 }], requestId: '00000000-0000-4000-8000-000000000019'
+    });
+    const sessao = await registrarSessaoAssistencial(a, autorizacao.dados.id, {
+      evolucaoId: dados.evolucaoId, itemId: dados.itens[0].id, requestId: '00000000-0000-4000-8000-000000000020'
+    });
+    assert.equal(sessao.criado, true);
+    assert.equal(sessao.dados.origemAssistencial.agendamentoId, String(agenda._id));
+    await Evolution.updateOne({ _id: dados.evolucaoId, clinicaId: a.clinicaId }, { $set: { canceled: true } });
+    await assert.rejects(registrarSessao(a, autorizacao.dados.id, 'comprovacao', {
+      sessaoId: sessao.dados.sessaoId, referencia: 'sim:comprovante', requestId: '00000000-0000-4000-8000-000000000021'
+    }), { code: 'TISS_EXECUCAO_ORIGEM_INATIVA' });
+    const historico = await consultarAutorizacao(a.clinicaId, autorizacao.dados.id, {});
+    assert.equal(historico.sessoes[0].pendenciaOrigem, 'TISS_EXECUCAO_ORIGEM_INATIVA');
+    assert.deepEqual((await listarExecucoesConvenio(a.clinicaId, { limite: 25 })).itens, [
+      { evolucaoId: dados.evolucaoId, origemAtiva: false }
+    ]);
   });
 });

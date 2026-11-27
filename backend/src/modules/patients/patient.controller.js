@@ -303,7 +303,7 @@ exports.evolution = async (req, res) => {
       return res.status(403).json({ success: false, message: `É necessário cadastrar número de registro profissional na sua conta antes de registrar evoluções. Por favor, adicione seu número ${getRegistrationSettingsAreaText(req)}.` });
     }
 
-    const newEvolution = await PatientService.createEvolution(evolutionData, req.userId);
+    const newEvolution = await PatientService.createEvolution(evolutionData, req.userId, patient.clinicaId);
     return res.status(201).json({ success: true, message: 'Evolução registrada com sucesso', evolutions: newEvolution });
   } catch (error) {
     if (error instanceof ZodError) {

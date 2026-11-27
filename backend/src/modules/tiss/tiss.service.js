@@ -1,4 +1,4 @@
-const { isDeepStrictEqual } = require('node:util');
+const indicesUnicosDisponiveis = require('../../shared/indices-unicos.js');
 const Convenio = require('../convenios/convenio.model.js');
 const { CAPACIDADES_TISS, ConcessaoTiss, ConvenioOperadora, OperadoraTiss } = require('./tiss.models.js');
 
@@ -53,21 +53,7 @@ async function consultarVinculo(clinicaId, convenioId) {
 }
 
 async function verificarIndicesUnicos(model) {
-  let indices;
-  try {
-    indices = await model.listIndexes();
-  } catch (error) {
-    if (error.code !== 26) throw error;
-    indices = [];
-  }
-
-  const exigidos = model.schema.indexes().filter(([, config]) => config.unique);
-  const disponiveis = exigidos.every(([key, config]) => indices.some(index =>
-    index.unique === true && !index.sparse &&
-    isDeepStrictEqual(index.partialFilterExpression, config.partialFilterExpression) &&
-    JSON.stringify(index.key) === JSON.stringify(key)
-  ));
-  if (!disponiveis) {
+  if (!await indicesUnicosDisponiveis(model)) {
     throw new ErroTiss(503, 'TISS_INDICES_INDISPONIVEIS', 'Os índices de configuração TISS ainda não estão disponíveis.');
   }
 }

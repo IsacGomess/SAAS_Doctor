@@ -38,6 +38,16 @@ function realizacaoObrigatoria() {
   return this.tipo === 'realizacao';
 }
 
+const origemAssistencial = new Schema({
+  evolucaoId: objetoId('Evolution'),
+  itemId: { type: Schema.Types.ObjectId, required: true },
+  executanteId: objetoId('User'),
+  agendamentoId: { type: Schema.Types.ObjectId, ref: 'Appointment' },
+  assinadaEm: { type: Date, required: true },
+  horaInicial: { type: String },
+  horaFinal: { type: String }
+}, subdoc);
+
 const evento = new Schema({
   tipo: { type: String, required: true, enum: ['realizacao', 'comprovacao', 'faturamento'] },
   sessaoId: { type: Schema.Types.ObjectId, required: true },
@@ -46,6 +56,7 @@ const evento = new Schema({
   coberturaVersao: { ...inteiroPositivo, required: realizacaoObrigatoria },
   contratoVersao: { ...inteiroPositivo, required: realizacaoObrigatoria },
   catalogoTussVersao: { type: String, match: versaoTuss, required: realizacaoObrigatoria },
+  origemAssistencial: { type: origemAssistencial },
   referencia: { type: String, required: true, maxlength: 100 },
   auditoria: { type: auditoria, required: true }
 }, subdoc);

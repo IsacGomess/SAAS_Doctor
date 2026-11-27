@@ -18,6 +18,12 @@ const User = require('../src/modules/users/user.model.js');
 const Subscription = require('../src/modules/billing/subscription.model.js');
 const Convenio = require('../src/modules/convenios/convenio.model.js');
 const Patient = require('../src/modules/patients/patient.model.js');
+const PatientService = require('../src/modules/patients/patient.service.js');
+const patientRoutes = require('../src/modules/patients/patient.routes.js');
+const Evolution = require('../src/modules/patients/evolution.model.js');
+const { ExecucaoAssistencial } = require('../src/modules/patients/execucao.model.js');
+const Appointment = require('../src/modules/appointments/appointment.model.js');
+const Clinica = require('../src/modules/clinics/clinic.model.js');
 
 const CLINICA_A = '000000000000000000000001';
 const CLINICA_B = '000000000000000000000002';
@@ -38,11 +44,12 @@ const payload = { convenioId: CONVENIO_A, operadoraId: OPERADORA, requestId: REQ
 const vinculoPath = '/api/tiss/convenios/' + CONVENIO_A + '/vinculo';
 const createPath = '/api/tiss/convenios/vinculos';
 
-function makeApp(enabled = true) {
+function makeApp(enabled = true, comPacientes = false) {
   const app = express();
   app.use(cookieParser());
   app.use(express.json({ limit: '1mb' }));
   app.use('/api/tiss', enabled ? createTissRoutes({ enabled: () => true }) : createTissRoutes());
+  if (comPacientes) app.use('/api/patients', patientRoutes);
   app.use((req, res) => res.status(404).json({ code: 'ROTA_NAO_ENCONTRADA' }));
   return app;
 }
@@ -342,6 +349,8 @@ function atende(doc, filtro) {
     const atual = propriedade(doc, key);
     if (esperado === null) return atual == null;
     if (typeof esperado !== 'object') return Array.isArray(atual) ? atual.includes(esperado) : atual === esperado;
+    if (esperado instanceof Date) return atual instanceof Date && atual.getTime() === esperado.getTime();
+    if ('$ne' in esperado) return atual !== esperado.$ne;
     if ('$nin' in esperado) return atual.every(valor => !esperado.$nin.includes(valor));
     if ('$lte' in esperado) return atual <= esperado.$lte;
     if ('$gte' in esperado) return atual >= esperado.$gte;
@@ -584,6 +593,13 @@ test('autorizações exigem concessão própria e ficam desativadas com o módul
   assert.equal((await request(makeApp(), path)).status, 403);
 });
 
+test('projeção assistencial do TISS fica atrás da flag e da permissão de autorizações', { timeout: 4000 }, async t => {
+  setup(t);
+  const path = '/api/tiss/execucoes';
+  assert.equal((await request(makeApp(false), path)).body.code, 'TISS_DESABILITADO');
+  assert.equal((await request(makeApp(), path)).status, 403);
+});
+
 const AUTORIZACOES = '/api/tiss/autorizacoes';
 const SOLICITANTE = '000000000000000000000021';
 const OUTRO_TUSS = '00123457';
@@ -779,4 +795,188 @@ test('realização valida o TUSS do contrato na data do atendimento e registra a
   assert.equal(aceita.body.data.catalogoTussVersao, edicaoSeguinte);
   assert.equal(aceita.body.data.contratoVersao, 2);
   assert.equal(aceita.body.data.coberturaVersao, 1);
+});
+
+const EVOLUCAO = '000000000000000000000031';
+const OUTRA_EVOLUCAO = '000000000000000000000032';
+const AGENDA = '000000000000000000000033';
+const EXECUCOES = '/api/tiss/execucoes';
+const confirmar = evolucaoId => '/api/patients/' + PACIENTE + '/evolutions/' + evolucaoId + '/execucao';
+const execucao = {
+  modalidade: 'convenio', dataRealizacao: '2026-11-25', agendamentoId: AGENDA,
+  itens: [{ codigoTuss: CODIGO_TUSS, horaInicial: '08:30:00', horaFinal: '09:00:00' }, { codigoTuss: OUTRO_TUSS }]
+};
+
+function prepararExecucao(t) {
+  const config = prepararAutorizacoes(t);
+  const dadosClinicos = {
+    _id: PACIENTE, clinicaId: CLINICA_A, name: 'Beneficiário Sintético', cpf: '00000000000', observations: 'observação sintética reservada'
+  };
+  const usuario = { _id: ATOR, clinicaId: CLINICA_A, role: 'fisioterapeuta', isActive: true, tokenVersion: 1, registroProf: 'SIM-123',
+    name: 'Executante Sintético', conselhoProfissional: 'CREFITO', numeroRegistroProfissional: '00001', conselhoUf: 'PE',
+    password: 'dado sintético reservado' };
+  User.findById.mock.mockImplementation(() => ({ select: async () => usuario }));
+  const solicitante = { _id: SOLICITANTE, clinicaId: CLINICA_A, isActive: true, role: 'fisioterapeuta' };
+  User.findOne.mock.mockImplementation(filtro => query([usuario, solicitante].find(doc => atende(doc, filtro))));
+  t.mock.method(User, 'find', filtro => query([usuario, solicitante].filter(doc => atende(doc, filtro))));
+  Patient.findOne.mock.mockImplementation(filtro => query(atende(dadosClinicos, filtro) ? dadosClinicos : null));
+  t.mock.method(Patient, 'find', filtro => query([dadosClinicos].filter(doc => atende(doc, filtro))));
+  t.mock.method(Clinica, 'findOne', filtro => query(filtro._id === CLINICA_A ? { _id: CLINICA_A, name: 'Clínica Sintética' } : null));
+
+  const nota = {
+    _id: EVOLUCAO, patientId: PACIENTE, belongsTo: ATOR, clinicaId: CLINICA_A, canceled: false,
+    signingRecord: { completed: true, completedAt: new Date('2026-11-25T14:00:00Z') }, evolutionText: 'evolução sintética reservada'
+  };
+  const notas = [nota, { ...nota, _id: OUTRA_EVOLUCAO }];
+  t.mock.method(Evolution, 'findOne', filtro => query(notas.find(doc => atende(doc, filtro))));
+  t.mock.method(Evolution, 'find', filtro => query(notas.filter(doc => atende(doc, filtro))));
+  const agenda = { _id: AGENDA, clinicaId: CLINICA_A, patientId: PACIENTE, profissionalId: ATOR,
+    status: 'confirmado', appointmentDate: new Date('2026-11-25T11:30:00Z'), notes: 'agenda sintética reservada' };
+  const pesquisaAgenda = t.mock.method(Appointment, 'findOne', filtro => query(atende(agenda, filtro) ? agenda : null));
+  const registros = persistenciaConfiguracao(t, ExecucaoAssistencial);
+  ExecucaoAssistencial.create.mock.mockImplementation(async dados => {
+    const registro = new ExecucaoAssistencial(dados);
+    await registro.validate();
+    const repetido = registros.find(doc => doc._id === dados._id);
+    const mesmaAgenda = dados.agendamentoId && registros.some(doc => doc.clinicaId === dados.clinicaId && doc.agendamentoId === dados.agendamentoId);
+    if (repetido || mesmaAgenda) throw Object.assign(new Error('duplicidade sintética'), {
+      code: 11000, keyPattern: repetido ? { _id: 1 } : { clinicaId: 1, agendamentoId: 1 }
+    });
+    const salvo = { ...dados, confirmadaEm: registro.confirmadaEm,
+      itens: registro.itens.map(item => ({ ...item.toObject(), _id: String(item._id) })) };
+    registros.push(salvo);
+    return salvo;
+  });
+  return { ...config, nota, notas, agenda, pesquisaAgenda, registros, usuario, dadosClinicos };
+}
+
+test('confirmação clínica é independente do TISS e exige autoria, assinatura, data e vínculo de agenda', { timeout: 4000 }, async t => {
+  const { nota, agenda, pesquisaAgenda, registros, usuario } = prepararExecucao(t);
+  const app = makeApp(false, true);
+  const path = confirmar(EVOLUCAO);
+  const { clinicaId } = nota;
+  delete nota.clinicaId;
+  assert.equal((await gravar(app, path, execucao)).body.code, 'EXECUCAO_ORIGEM_INDISPONIVEL');
+  nota.clinicaId = clinicaId;
+  nota.signingRecord.completed = false;
+  assert.equal((await gravar(app, path, execucao)).status, 404);
+  nota.signingRecord.completed = true;
+  nota.belongsTo = SOLICITANTE;
+  assert.equal((await gravar(app, path, execucao)).status, 404);
+  nota.belongsTo = ATOR;
+  usuario.role = 'recepcionista';
+  assert.equal((await gravar(app, path, execucao)).status, 403);
+  usuario.role = 'fisioterapeuta';
+  assert.equal((await gravar(app, path, { ...execucao, clinicaId: CLINICA_A })).status, 400);
+  assert.equal((await gravar(app, path, { ...execucao, dataRealizacao: '2026-11-26' })).body.code, 'EXECUCAO_DATA_APOS_ASSINATURA');
+  assert.equal((await gravar(app, path, { ...execucao, dataRealizacao: '2026-11-28' })).body.code, 'EXECUCAO_DATA_FUTURA');
+  ExecucaoAssistencial.listIndexes.mock.mockImplementationOnce(async () => []);
+  assert.equal((await gravar(app, path, execucao)).body.code, 'EXECUCAO_INDICE_INDISPONIVEL');
+  agenda.clinicaId = CLINICA_B;
+  assert.equal((await gravar(app, path, execucao)).body.code, 'EXECUCAO_AGENDAMENTO_INCOMPATIVEL');
+  agenda.clinicaId = CLINICA_A;
+  agenda.status = 'cancelado';
+  assert.equal((await gravar(app, path, execucao)).status, 422);
+  agenda.status = 'confirmado';
+  assert.equal(registros.length, 0);
+  const retornos = await Promise.all([gravar(app, path, execucao), gravar(app, path, execucao)]);
+  assert.deepEqual(retornos.map(res => res.status).sort(), [200, 201]);
+  assert.deepEqual(retornos[0].body, retornos[1].body);
+  assert.equal(registros.length, 1);
+  assert.equal(retornos[0].body.data.itens[0].horaInicial, '08:30:00');
+  assert.equal(retornos[0].body.data.itens[1].horaInicial, null);
+  assert.equal(pesquisaAgenda.mock.calls.at(-1).arguments[0].profissionalId, ATOR);
+  assert.equal((await gravar(app, confirmar(OUTRA_EVOLUCAO), execucao)).body.code, 'EXECUCAO_AGENDAMENTO_JA_VINCULADO');
+  assert.equal((await gravar(app, path, { ...execucao, modalidade: 'particular' })).body.code, 'EXECUCAO_JA_CONFIRMADA');
+  assert.equal((await request(app, EXECUCOES)).body.code, 'TISS_DESABILITADO');
+});
+
+test('evolução e execução particular seguem independentes de uma falha de gravação no TISS', { timeout: 4000 }, async t => {
+  const { dadosClinicos, registros } = prepararExecucao(t);
+  const app = makeApp(true, true);
+  t.mock.method(PatientService, 'findAccessiblePatient', async () => dadosClinicos);
+  const gravarEvolucao = t.mock.method(Evolution, 'create', async dados => dados);
+  AutorizacaoTiss.listIndexes.mock.mockImplementation(async () => { throw new Error('faturamento indisponível'); });
+  assert.equal((await gravar(app, AUTORIZACOES, autorizacao)).status, 500);
+  const anotacao = await gravar(app, '/api/patients/create-evolution', {
+    patientId: PACIENTE, clinicaId: CLINICA_B, evolutionText: 'Sessão sintética registrada'
+  });
+  assert.equal(anotacao.status, 201);
+  assert.equal(gravarEvolucao.mock.calls[0].arguments[0].clinicaId, CLINICA_A);
+  assert.equal(registros.length, 0);
+  const particular = await gravar(app, confirmar(EVOLUCAO), { ...execucao, modalidade: 'particular' });
+  assert.equal(particular.status, 201);
+  assert.equal((await request(app, EXECUCOES + '/' + EVOLUCAO)).status, 404);
+  assert.deepEqual((await request(app, EXECUCOES)).body.data.itens, []);
+  assert.equal(AutorizacaoTiss.listIndexes.mock.callCount(), 1);
+});
+
+test('faturamento projeta cadastros mínimos e vincula itens confirmados com saldo e origem idempotentes', { timeout: 4000 }, async t => {
+  const { docs, nota } = prepararExecucao(t);
+  const app = makeApp(true, true);
+  const autorizada = await gravar(app, AUTORIZACOES, autorizacao);
+  const outra = await gravar(app, AUTORIZACOES, { ...autorizacao, numeroGuia: '000002', requestId: solicitacao(61) });
+  const detalhe = AUTORIZACOES + '/' + autorizada.body.data.id;
+  const detalheOutra = AUTORIZACOES + '/' + outra.body.data.id;
+  const assistencial = '/sessoes/assistencial';
+  assert.equal((await request(app, EXECUCOES + '/' + EVOLUCAO)).status, 404);
+  const confirmada = await gravar(app, confirmar(EVOLUCAO), execucao);
+  assert.equal(confirmada.status, 201);
+  const [item, item2] = confirmada.body.data.itens;
+
+  const fila = (await request(app, EXECUCOES + '?pacienteId=' + PACIENTE + '&data=2026-11-25')).body.data;
+  assert.equal(fila.itens[0].origemAtiva, true);
+  assert.equal(fila.itens[0].evolucaoId, EVOLUCAO);
+  const contexto = (await request(app, EXECUCOES + '/' + EVOLUCAO)).body.data;
+  assert.deepEqual(contexto.beneficiario, { id: PACIENTE, nome: 'Beneficiário Sintético' });
+  assert.equal(contexto.clinica.id, CLINICA_A);
+  assert.equal(contexto.executante.numeroConselho, '00001');
+  assert.equal(contexto.agendamentoId, AGENDA);
+  assert.equal(contexto.itens[0].tabela, '22');
+  assert.equal(/reservad[ao]|00000000000"|evolutionText/.test(JSON.stringify(contexto)), false);
+
+  const vincular = { evolucaoId: EVOLUCAO, itemId: item.id, requestId: solicitacao(62) };
+  assert.equal((await gravar(app, detalhe + assistencial, { ...vincular, codigoTuss: '00000000' })).status, 400);
+  assert.equal((await gravar(app, detalhe + assistencial, { ...vincular, itemId: OUTRA_EVOLUCAO })).body.code, 'TISS_EXECUCAO_ITEM_NAO_ENCONTRADO');
+  docs[0].pacienteId = OUTRA_EVOLUCAO;
+  assert.equal((await gravar(app, detalhe + assistencial, vincular)).body.code, 'TISS_EXECUCAO_PACIENTE_DIVERGENTE');
+  docs[0].pacienteId = PACIENTE;
+  const registros = await Promise.all([gravar(app, detalhe + assistencial, vincular), gravar(app, detalhe + assistencial, vincular)]);
+  assert.deepEqual(registros.map(res => res.status).sort(), [200, 201]);
+  assert.deepEqual(registros[0].body, registros[1].body);
+  const realizado = registros[0].body.data;
+  assert.equal(realizado.origemAssistencial.horaInicial, '08:30:00');
+  assert.equal(realizado.codigoTuss, CODIGO_TUSS);
+  assert.equal(realizado.dataRealizacao, execucao.dataRealizacao);
+  assert.equal((await gravar(app, detalheOutra + assistencial, { ...vincular, requestId: solicitacao(63) })).body.code, 'TISS_REFERENCIA_DUPLICADA');
+  assert.equal((await gravar(app, detalheOutra + '/sessoes', { ...sessaoRealizada, referencia: realizado.referencia })).body.code, 'TISS_REFERENCIA_DUPLICADA');
+  const segundaSessao = await gravar(app, detalhe + assistencial, { ...vincular, itemId: item2.id, requestId: solicitacao(64) });
+  assert.equal(segundaSessao.status, 201);
+  const primeiraSessaoPath = detalhe + '/sessoes/' + realizado.sessaoId;
+  assert.equal((await gravar(app, primeiraSessaoPath + '/comprovacao', { referencia: 'comprovante-sim', requestId: solicitacao(65) })).status, 201);
+  assert.equal((await request(app, detalhe)).body.data.sessoes[0].origem, 'assistencial');
+
+  nota.canceled = true;
+  assert.equal((await request(app, EXECUCOES + '/' + EVOLUCAO)).status, 409);
+  const filaInativa = (await request(app, EXECUCOES)).body.data.itens;
+  assert.deepEqual(filaInativa, [{ evolucaoId: EVOLUCAO, origemAtiva: false }]);
+  assert.equal((await gravar(app, primeiraSessaoPath + '/faturamento', { referencia: 'cobranca-sim:1', requestId: solicitacao(66) })).body.code, 'TISS_EXECUCAO_ORIGEM_INATIVA');
+  const segundaSessaoPath = detalhe + '/sessoes/' + segundaSessao.body.data.sessaoId;
+  assert.equal((await gravar(app, segundaSessaoPath + '/comprovacao', { referencia: 'comprovante-sim', requestId: solicitacao(67) })).status, 409);
+  assert.equal((await gravar(app, detalhe + assistencial, vincular)).status, 200);
+  const historico = (await request(app, detalhe)).body.data;
+  assert.equal(historico.sessoes[1].pendenciaOrigem, 'TISS_EXECUCAO_ORIGEM_INATIVA');
+  assert.deepEqual(historico.contagem, { autorizadas: 3, realizadas: 2, comprovadas: 1, faturadas: 0, disponiveis: 1 });
+});
+
+test('projeção TISS evita dados de paciente fora do vínculo atual ou de outra clínica', { timeout: 4000 }, async t => {
+  const { dadosClinicos, usuario } = prepararExecucao(t);
+  const app = makeApp(true, true);
+  assert.equal((await gravar(app, confirmar(EVOLUCAO), execucao)).status, 201);
+  dadosClinicos.clinicaId = CLINICA_B;
+  assert.equal((await request(app, EXECUCOES + '/' + EVOLUCAO)).status, 404);
+  assert.deepEqual((await request(app, EXECUCOES)).body.data.itens, [{ evolucaoId: EVOLUCAO, origemAtiva: false }]);
+  usuario.clinicaId = CLINICA_B;
+  assert.equal((await request(app, EXECUCOES + '/' + EVOLUCAO)).status, 404);
+  assert.deepEqual((await request(app, EXECUCOES)).body.data.itens, []);
 });

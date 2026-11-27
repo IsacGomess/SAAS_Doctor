@@ -138,6 +138,8 @@ test('Mongoose valida o append de evento no mesmo update que reserva as chaves',
   const evento = {
     tipo: 'realizacao', sessaoId: documentoId, codigoTuss: '00123456', dataRealizacao: '2026-11-27',
     coberturaVersao: 1, contratoVersao: 2, catalogoTussVersao: '202609', referencia: 'sim-1',
+    origemAssistencial: { evolucaoId: documentoId, itemId: documentoId, executanteId: documentoId,
+      assinadaEm: new Date('2026-11-27T11:00:00Z'), horaInicial: '07:00:00', horaFinal: '07:30:00' },
     auditoria: { atorId: documentoId, chave: 'solicitacao:sim-1', hash: 'a'.repeat(64), registradoEm: new Date('2026-11-27T12:00:00Z') }
   };
   const salvar = evento => AutorizacaoTiss.updateOne(filtro, {
@@ -151,6 +153,8 @@ test('Mongoose valida o append de evento no mesmo update que reserva as chaves',
   assert.equal(escopo.revisao, 0);
   assert.equal(atualizacao.$inc.revisao, 1);
   assert.equal(atualizacao.$push.eventos.catalogoTussVersao, '202609');
+  assert.equal(String(atualizacao.$push.eventos.origemAssistencial.evolucaoId), documentoId);
+  assert.equal(atualizacao.$push.eventos.origemAssistencial.horaFinal, '07:30:00');
   assert.deepEqual(atualizacao.$push.chavesUnicas.$each, ['execucao:manual:sim-1']);
 });
 

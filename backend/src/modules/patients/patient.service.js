@@ -298,10 +298,11 @@ class PatientService {
     }
 
     // --- MÉTODOS DE EVOLUÇÃO ---
-    async createEvolution(evolutionData, userId) {
+    async createEvolution(evolutionData, userId, clinicaId = null) {
         return await Evolution.create({
             patientId: evolutionData.patientId,
             belongsTo: userId,
+            ...(clinicaId ? { clinicaId } : {}),
             diagnosis: evolutionData.diagnosis,
             evolutionText: evolutionData.evolutionText,
             conduct: evolutionData.conduct,

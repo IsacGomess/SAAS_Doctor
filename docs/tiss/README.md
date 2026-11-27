@@ -1,6 +1,6 @@
 # MED1 · Faturamento TISS
 
-O checkout original do MED1 na branch `faturamento` contém a fundação (`f22f4f1`), a configuração contratual (`9933d97`) e a etapa de autorizações e sessões. O módulo permanece desativado por padrão.
+O checkout original do MED1 na branch `faturamento` contém a fundação (`f22f4f1`), a configuração contratual (`9933d97`), as autorizações e sessões (`65f7ec5`) e a integração assistencial incremental. O módulo permanece desativado por padrão.
 
 ## Ponto de retomada
 
@@ -17,6 +17,7 @@ O acervo original está em `Documents/ChatGPT/Med1pe DEV/plans/med1-tiss/`. Ele 
 | Dados | `tiss.models.js` mantém catálogo ANS, concessões e vínculos. Entidades, unidades, contratos e coberturas registram autoria na criação. Contratos e coberturas mantêm revisões por clínica. |
 | Serviço e API | `tiss.config.routes.js` e `tiss.config.service.js` expõem cadastros, histórico, consulta por data, regras, valores em centavos e termos TUSS. As rotas usam a sessão, assinatura, RBAC e proteção Origin/CSRF da fundação. |
 | Autorizações e sessões | `tiss.autorizacao.*.js` implementa autorizações manuais com múltiplos procedimentos, registro individual da execução, comprovação de presença, cobrança já efetuada, vigência, saldo e alertas. As ações registram autoria, referência e revisão. |
+| Integração assistencial | `patients/execucao.*.js` confirma procedimentos fora da gravação da evolução. `tiss.assistencial.*.js` projeta clínica, paciente, profissional e agenda, e o TISS vincula itens de convênio a uma autorização pela API. |
 | Catálogo TUSS | `backend/scripts/preparar-tuss22.py` verifica o SHA-256 do ZIP oficial da edição `202609` e normaliza a tabela 22 para os schemas de catálogos e termos. |
 | Testes | `tissModels.test.js` e `tissRoutes.test.js` exercitam schemas e Express em processo. `tissMongo.test.js` prepara a verificação em uma instância MongoDB descartável. |
 | Continuidade | `docs/tiss/` registra a entrega, a pesquisa e os contratos. |
@@ -28,7 +29,22 @@ O catálogo ANS aceita qualquer operadora identificada pelo registro. A prepara�
 - Passaram 97 testes do backend, incluindo o teste com o ZIP local, e 4 testes do frontend. A suíte Express em processo verificou JWT, Origin, CSRF e capacidade específica. O primeiro cenário de autorizações falhou antes da implementação porque a rota ainda estava ausente. Os testes seguintes cobriram data de execução, esgotamento por procedimento, repetição idempotente e disputa pela última sessão.
 - A verificação de Mongoose exercitou casting, validação do evento e projeção de campos. Com transporte simulado, os 5.969 termos do ZIP oficial `202609` passaram pela inserção com validação dos schemas, publicação do manifesto e consulta de um termo pelo serviço na data de fim inclusiva.
 - A revisão independente motivou a cifra da senha com chave externa, a validação da edição TUSS vigente na data da sessão, a referência única por linha de execução e cobrança e a projeção reduzida nas listagens.
-- A conexão em `127.0.0.1` retornou `EPERM` antes da criação da instância. A política desta sessão rejeitou automaticamente o pedido de permissão para executar somente esse teste. A validação real dos índices, da atomicidade e da importação e consulta TUSS ficou pendente.
+
+### Evidência de MongoDB local
+
+O mantenedor executou manualmente `backend/tests/tissMongo.test.js` no Mac, fora do sandbox, com MongoDB `8.0.38` local e descartável. Reportou **4 testes aprovados, 0 falhas e 0 ignorados**. A validação local está encerrada para os índices e a unicidade por clínica, a preservação de cadastros legados, a importação e consulta da edição oficial TUSS `202609` e a concorrência pela última sessão autorizada.
+
+### Regressão da integração assistencial
+
+Base `65f7ec5`. Passaram 102 testes do backend, incluindo o ZIP oficial com transporte simulado, e 4 testes do frontend.
+
+| Fronteira | Verificação executada |
+| --- | --- |
+| Pacientes, evolução e cobrança particular | `patientUpdate.test.js`, `signItem.test.js`, `billingMode.test.js` e os cenários de `tissRoutes.test.js` confirmaram a compatibilidade e a gravação clínica com TISS desativado ou indisponível. |
+| Agenda, pacientes, profissionais e clínica → execução | `tissRoutes.test.js` cobriu autoria, vínculo de agenda, data, isolamento e perda de vínculo da origem. A validação da agenda é somente leitura. |
+| Execução → autorização TISS | `tissRoutes.test.js` cobriu campo clínico excluído da projeção, origem particular excluída, saldo, repetição, duplicidade e cancelamento. |
+
+A revisão independente motivou o limite temporal de realização, a unicidade do agendamento, a revalidação antes de novas transições e a sinalização de origem inativa. O cenário novo de persistência em `tissMongo.test.js` cobre o índice de agenda e a preservação da sessão após cancelamento. No sandbox, esse teste chegou à tentativa de abrir `127.0.0.1` e foi interrompido com `EPERM`. A regressão real desse cenário novo permanece separada da validação manual concluída em `65f7ec5`.
 
 Com dependências locais já disponíveis, a verificação pode ser repetida a partir de `backend/` com ambiente limpo e a suíte configurada para dados sintéticos.
 
@@ -48,10 +64,10 @@ O piloto com XML oficial e medições na interface continua pendente. A meta é 
 
 ## Próximas etapas e riscos
 
-1. Executar o teste opt-in em um ambiente com `mongod` e permissão para loopback. Confirmar índices, concorrência, importação e consulta. Conferir o provisionamento, a publicação controlada e a configuração da chave de senha antes de habilitar o módulo.
+1. Conferir o provisionamento, a publicação controlada dos catálogos e a configuração da chave de senha antes de habilitar o módulo. Novas alterações no modelo de persistência exigem regressão nos cenários afetados.
 2. Homologar com o faturista a seleção de cobertura, a política de vigência, a janela de envio, os limites de remessa e o agrupamento por contrato. Os parâmetros já são armazenados na revisão, e a aplicação na emissão será validada quando existir o motor de lotes.
 3. Homologar a identidade da guia e a evidência de sessão e cobrança por operadora. Firmar os contratos de emissão, ZIP, espelhos PDF, rejeição parcial, reapresentação, baixa e estorno. Os perfis de portal variam e requerem homologação.
-4. Antes da integração assistencial, revisar as fronteiras de clínica de agenda e fila e confirmar o contrato de execução real. Alterações de alto impacto e integração definitiva com os fluxos assistenciais exigem aprovação explícita.
+4. Verificar o novo cenário de integração em MongoDB descartável e homologar a operação de confirmação clínica, correções de sessões já vinculadas e os campos ainda pendentes para XML e espelho. Os detalhes de perfil GEAP estão nas [referências públicas](PESQUISA.md).
 
 ## Backlog da agenda
 
