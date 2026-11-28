@@ -8,6 +8,7 @@ const { CAPACIDADES_TISS } = require('./tiss.models.js');
 const criarRotasConfiguracao = require('./tiss.config.routes.js');
 const criarRotasAutorizacao = require('./tiss.autorizacao.routes.js');
 const criarRotasAssistenciais = require('./tiss.assistencial.routes.js');
+const criarRotasEmissao = require('./tiss.emissao.routes.js');
 const { id: objectId, requestId, validar } = require('./tiss.http.js');
 const { ErroTiss, obterCapacidades, listarOperadoras, consultarVinculo, criarVinculo } = require('./tiss.service.js');
 
@@ -52,6 +53,8 @@ function exigirCapacidade(capacidade) {
 
 const exigirConfiguracao = exigirCapacidade(CAPACIDADES_TISS.configuracao);
 const exigirAutorizacoes = exigirCapacidade(CAPACIDADES_TISS.autorizacoes);
+const exigirEmissao = exigirCapacidade(CAPACIDADES_TISS.emissao);
+const exigirDownload = exigirCapacidade(CAPACIDADES_TISS.download);
 
 function createTissRoutes({ enabled = () => process.env.TISS_ENABLED === 'true' } = {}) {
   const routes = express.Router();
@@ -89,6 +92,7 @@ function createTissRoutes({ enabled = () => process.env.TISS_ENABLED === 'true' 
   routes.use(criarRotasConfiguracao(exigirConfiguracao));
   routes.use('/autorizacoes', exigirAutorizacoes, criarRotasAutorizacao());
   routes.use('/execucoes', exigirAutorizacoes, criarRotasAssistenciais());
+  routes.use('/lotes', exigirEmissao, criarRotasEmissao(exigirDownload));
 
   routes.use((error, req, res, next) => {
     if (res.headersSent) return next(error);

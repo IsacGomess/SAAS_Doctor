@@ -85,6 +85,11 @@ const schema = new Schema({
   auditoria: { type: auditoria, required: true, select: false },
   revisao: { type: Number, required: true, default: 0, min: 0, validate: Number.isSafeInteger },
   eventos: { type: [evento], select: false },
+  emissoes: { type: [new Schema({
+    sessaoId: { type: Schema.Types.ObjectId, required: true },
+    emissaoId: objetoId('EmissaoTiss'),
+    numeroGuia: { type: String, required: true, maxlength: 20 }
+  }, subdoc)], default: undefined, select: false },
   chavesUnicas: { type: [String], required: true, validate: itens => itens.length > 0, select: false }
 }, { autoCreate: false, autoIndex: false, strict: 'throw' });
 

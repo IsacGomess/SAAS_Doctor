@@ -20,10 +20,15 @@ const {
   OperadoraTiss, ConcessaoTiss, ConvenioOperadora, EntidadeFaturadoraTiss, UnidadeExecutanteTiss,
   ContratoTissVersao, CoberturaPacienteTiss, CatalogoTussTiss, TermoTussTiss
 } = require('../src/modules/tiss/tiss.models.js');
-const { criarCadastro, salvarContrato, consultarContrato, consultarTermo } = require('../src/modules/tiss/tiss.config.service.js');
+const { criarCadastro, salvarContrato, salvarCobertura, consultarContrato, consultarTermo } = require('../src/modules/tiss/tiss.config.service.js');
 const { verificarIndicesUnicos } = require('../src/modules/tiss/tiss.service.js');
+const { EmissaoTiss, SequenciaEmissaoTiss, GuardaEmissaoTiss } = require('../src/modules/tiss/tiss.emissao.model.js');
+const { preverEmissao, fecharEmissao, baixarLote } = require('../src/modules/tiss/tiss.emissao.service.js');
+const { sha256 } = require('../src/modules/tiss/tiss.arquivo.js');
 
 const zipTuss = process.env.TISS_TEST_TUSS_ZIP;
+const zipXsd = process.env.TISS_TEST_XSD_ZIP;
+const replicaSet = process.env.TISS_TEST_MONGOD_RS === '1';
 let pacoteOficial;
 
 function carregarPacoteOficial() {
@@ -96,9 +101,11 @@ function portaLocal() {
 async function instanciarMongo(t) {
   const porta = await portaLocal();
   const pasta = await realpath(await mkdtemp(join(tmpdir(), 'med1-tiss-mongod-')));
-  const child = spawn('mongod', [
+  const args = [
     '--dbpath', pasta, '--bind_ip', '127.0.0.1', '--port', String(porta), '--nounixsocket', '--quiet'
-  ], { stdio: 'ignore' });
+  ];
+  if (replicaSet) args.push('--replSet', 'med1TissFixture', '--oplogSize', '64');
+  const child = spawn('mongod', args, { stdio: 'ignore' });
   let erroProcesso;
   child.once('error', erro => { erroProcesso = erro; });
   const encerrado = new Promise(resolve => child.once('close', resolve));
@@ -130,11 +137,21 @@ async function instanciarMongo(t) {
       await sleep(150);
       continue;
     }
-    const opts = await mongoose.connection.db.admin().command({ getCmdLineOpts: 1 });
+    const admin = mongoose.connection.db.admin();
+    const opts = await admin.command({ getCmdLineOpts: 1 });
     assert.equal(await realpath(opts.parsed.storage.dbPath), pasta);
     assert.equal(opts.parsed.net.bindIp, '127.0.0.1');
     assert.equal(opts.parsed.net.port, porta);
     assert.equal(mongoose.connection.name, 'med1_tiss_fixture');
+    if (replicaSet) {
+      assert.equal(opts.parsed.replication.replSetName ?? opts.parsed.replication.replSet, 'med1TissFixture');
+      await admin.command({ replSetInitiate: { _id: 'med1TissFixture', members: [{ _id: 0, host: '127.0.0.1:' + porta }] } });
+      for (let tentativa = 0; tentativa < 60; tentativa += 1) {
+        if ((await admin.command({ hello: 1 })).isWritablePrimary) return;
+        await sleep(150);
+      }
+      throw new Error('O replica set descartável não elegeu um primário.');
+    }
     return;
   }
   throw new Error('A instância descartável não ficou disponível.');
@@ -142,9 +159,10 @@ async function instanciarMongo(t) {
 
 test('MongoDB descartável impõe unicidade por clínica e preserva cadastros legados', {
   skip: process.env.TISS_TEST_MONGOD !== '1' ? 'Opte com TISS_TEST_MONGOD=1 para iniciar um mongod próprio.' : false,
-  timeout: 40_000
+  timeout: 50_000
 }, async t => {
   await instanciarMongo(t);
+  if (replicaSet) await GuardaEmissaoTiss.createCollection();
   const modelos = [
     OperadoraTiss, ConcessaoTiss, ConvenioOperadora, EntidadeFaturadoraTiss, UnidadeExecutanteTiss,
     ContratoTissVersao, CoberturaPacienteTiss, CatalogoTussTiss, TermoTussTiss, AutorizacaoTiss, ExecucaoAssistencial
@@ -295,5 +313,74 @@ test('MongoDB descartável impõe unicidade por clínica e preserva cadastros le
     assert.deepEqual((await listarExecucoesConvenio(a.clinicaId, { limite: 25 })).itens, [
       { evolucaoId: dados.evolucaoId, origemAtiva: false }
     ]);
+  });
+
+  await t.test('replica set publica apenas um fechamento e arquiva o XML validado na mesma transação', {
+    skip: !replicaSet || !zipXsd ? 'Informe TISS_TEST_MONGOD_RS=1 e TISS_TEST_XSD_ZIP.' : false
+  }, async t => {
+    const agora = new Date('2026-11-27T15:00:00Z');
+    t.mock.timers.enable({ apis: ['Date'], now: agora });
+    const pasta = await mkdtemp(join(tmpdir(), 'med1-tiss-mongo-xsd-'));
+    t.after(() => rm(pasta, { recursive: true, force: true }));
+    process.env.TISS_ARQUIVO_KEY = Buffer.alloc(32, 19).toString('base64');
+    process.env.TISS_XSD_DIR = join(pasta, 'schema');
+    t.after(() => { delete process.env.TISS_ARQUIVO_KEY; delete process.env.TISS_XSD_DIR; });
+    execFileSync('python3', [join(__dirname, '../scripts/preparar-xsd-tiss.py'), zipXsd, process.env.TISS_XSD_DIR]);
+    await SequenciaEmissaoTiss.createCollection();
+    await EmissaoTiss.createIndexes();
+    await verificarIndicesUnicos(EmissaoTiss);
+    await User.updateOne({ _id: a.usuarioId, clinicaId: a.clinicaId }, { $set: {
+      conselhoProfissional: 'CREFITO', numeroRegistroProfissional: '00001', conselhoUf: 'PE'
+    } });
+    const pedido = numero => '00000000-0000-4000-8000-' + String(numero).padStart(12, '0');
+    const unidadeEmissora = await UnidadeExecutanteTiss.create({
+      clinicaId: a.clinicaId, codigo: 'SIM-UE', nome: 'Unidade sintética emissora', cnes: '0000001'
+    });
+    const vinculo = {
+      ...contrato, codigo: 'SIM-EMISSAO', unidadeExecutanteId: String(unidadeEmissora._id),
+      tarifas: [{ codigoTuss: termoTuss.codigo, valorCentavos: 1250 }], requestId: pedido(22)
+    };
+    await salvarContrato(a, vinculo);
+    const novaCobertura = { ...cobertura, ativo: true, codigo: 'SIM-COB-EMISSAO', codigoContrato: vinculo.codigo, requestId: pedido(23) };
+    const { clinicaId, ...coberturaEntrada } = novaCobertura;
+    await salvarCobertura(a, coberturaEntrada);
+    const autorizada = await criarAutorizacao(a, {
+      pacienteId: cobertura.pacienteId, solicitanteId: a.usuarioId, codigoCobertura: novaCobertura.codigo, codigoContrato: vinculo.codigo,
+      numeroGuia: 'SIM-004', dataAutorizacao: '2026-11-01', vigencia: { inicio: '2026-11-01', fim: '2026-11-27' },
+      procedimentos: [{ codigoTuss: termoTuss.codigo, quantidadeAutorizada: 1 }], requestId: pedido(24)
+    });
+    const evolucao = await Evolution.create({
+      patientId: cobertura.pacienteId, belongsTo: a.usuarioId, clinicaId,
+      signingRecord: { completed: true, completedAt: new Date('2026-11-27T14:00:00Z') }
+    });
+    const confirmada = await confirmarExecucao({ clinicaId, executanteId: a.usuarioId }, {
+      pacienteId: cobertura.pacienteId, evolucaoId: String(evolucao._id)
+    }, { modalidade: 'convenio', dataRealizacao: '2026-11-27', itens: [{ codigoTuss: termoTuss.codigo }] });
+    const realizada = await registrarSessaoAssistencial(a, autorizada.dados.id, {
+      evolucaoId: String(evolucao._id), itemId: confirmada.dados.itens[0].id, requestId: pedido(25)
+    });
+    const selecao = [{
+      autorizacaoId: autorizada.dados.id, sessoesIds: [realizada.dados.sessaoId], dados: {
+        atendimentoRN: 'N', solicitanteDoContrato: true, cboSolicitante: '223605', dataSolicitacao: '2026-11-01',
+        caraterAtendimento: '1', indicacaoClinica: 'Sessão sintética', tipoAtendimento: '03',
+        indicacaoAcidente: '9', regimeAtendimento: '01'
+      }
+    }];
+    const previa = await preverEmissao(a, selecao, agora);
+    assert.equal(previa.valida, true, JSON.stringify(previa.pendencias));
+    const entrada = { selecao, previewToken: previa.previewToken, requestId: pedido(26) };
+    const concorrentes = await Promise.allSettled([
+      fecharEmissao(a, entrada, agora), fecharEmissao(a, { ...entrada, requestId: pedido(27) }, agora)
+    ]);
+    const vencedor = concorrentes.find(item => item.status === 'fulfilled');
+    assert.equal(concorrentes.filter(item => item.status === 'fulfilled').length, 1);
+    assert.equal(concorrentes.find(item => item.status === 'rejected').reason.status, 409);
+    const { id: emitida, lotes: [lote] } = vencedor.value.dados;
+    assert.equal(await EmissaoTiss.countDocuments({ clinicaId }), 1);
+    assert.equal(sha256((await baixarLote(clinicaId, emitida, lote.numero)).bytes), lote.sha256);
+    const fonte = await Evolution.findById(evolucao._id).select('+tissEmissaoGuard').lean();
+    assert.equal(String(fonte.tissEmissaoGuard), emitida);
+    const salvo = await consultarAutorizacao(clinicaId, autorizada.dados.id, {});
+    assert.equal(salvo.sessoes[0].emissao.id, emitida);
   });
 });

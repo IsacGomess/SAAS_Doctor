@@ -41,7 +41,12 @@ const contratoCampos = {
     prazoEnvioDias: z.number().int().positive().optional(),
     limiteArquivoBytes: z.number().int().positive().optional(),
     agruparPorCompetencia: z.boolean(),
-    separarSeriados: z.boolean()
+    separarSeriados: z.boolean(),
+    exigirSeriadoCompleto: z.boolean().optional(),
+    guiaUnicaPorAutorizacao: z.boolean().optional(),
+    exigirComprovacao: z.boolean().optional(),
+    permitirValorZero: z.boolean().optional(),
+    exigirAssinaturaDigital: z.boolean().optional()
   }),
   catalogoTussVersao: edicao.optional(),
   tarifas: z.array(z.strictObject({

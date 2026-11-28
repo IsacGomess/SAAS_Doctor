@@ -5,7 +5,9 @@ const { Schema } = mongoose;
 const CAPACIDADES_TISS = Object.freeze({
   leitura: 'tiss.read',
   configuracao: 'tiss.config.manage',
-  autorizacoes: 'tiss.auth.manage'
+  autorizacoes: 'tiss.auth.manage',
+  emissao: 'tiss.billing.manage',
+  download: 'tiss.billing.export'
 });
 const CAPACIDADES_VALIDAS = Object.values(CAPACIDADES_TISS);
 
@@ -99,7 +101,12 @@ const regrasContratoSchema = new Schema({
   prazoEnvioDias: { type: Number, min: 1, validate: Number.isSafeInteger },
   limiteArquivoBytes: { type: Number, min: 1, validate: Number.isSafeInteger },
   agruparPorCompetencia: { type: Boolean, required: true },
-  separarSeriados: { type: Boolean, required: true }
+  separarSeriados: { type: Boolean, required: true },
+  exigirSeriadoCompleto: Boolean,
+  guiaUnicaPorAutorizacao: Boolean,
+  exigirComprovacao: Boolean,
+  permitirValorZero: Boolean,
+  exigirAssinaturaDigital: Boolean
 }, { _id: false, strict: 'throw' });
 
 const codigoTuss22 = /^\d{8}$/;

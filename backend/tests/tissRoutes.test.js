@@ -6,9 +6,11 @@ const { Duplex } = require('node:stream');
 const express = require('express');
 const cookieParser = require('cookie-parser');
 const jwt = require('jsonwebtoken');
+const mongoose = require('mongoose');
 
 const createTissRoutes = require('../src/modules/tiss/tiss.routes.js');
 const { AutorizacaoTiss } = require('../src/modules/tiss/tiss.autorizacao.model.js');
+const { GuardaEmissaoTiss } = require('../src/modules/tiss/tiss.emissao.model.js');
 const {
   ConcessaoTiss, ConvenioOperadora, OperadoraTiss, EntidadeFaturadoraTiss, UnidadeExecutanteTiss,
   ContratoTissVersao, CoberturaPacienteTiss, CatalogoTussTiss, TermoTussTiss
@@ -405,7 +407,9 @@ function persistenciaConfiguracao(t, model, docs = [], defaults = {}) {
   t.mock.method(model, 'listIndexes', async () => indices);
   t.mock.method(model, 'find', filtro => buscar(filtro, false));
   t.mock.method(model, 'findOne', filtro => buscar(filtro, true));
-  t.mock.method(model, 'create', async dados => {
+  t.mock.method(model, 'create', async entrada => {
+    const emLote = Array.isArray(entrada);
+    const dados = emLote ? entrada[0] : entrada;
     await new model(dados).validate();
     const chaves = indices.filter(indice => indice.unique && Object.keys(indice.key).every(campo => propriedade(dados, campo) !== undefined));
     if (docs.some(doc => chaves.some(({ key }) => chavesIguais(doc, dados, key)))) {
@@ -413,13 +417,15 @@ function persistenciaConfiguracao(t, model, docs = [], defaults = {}) {
     }
     const doc = { ...structuredClone(defaults), ...dados, _id: String(docs.length + 100).padStart(24, '0'), createdAt: '2026-11-27T12:00:00.000Z' };
     docs.push(doc);
-    return doc;
+    return emLote ? [doc] : doc;
   });
   return docs;
 }
 
 function prepararConfiguracao(t, options) {
   setup(t, options);
+  t.mock.method(mongoose.connection, 'transaction', async fn => fn({ fixture: true }));
+  t.mock.method(GuardaEmissaoTiss, 'updateOne', async () => ({ matchedCount: 1 }));
   const entidades = persistenciaConfiguracao(t, EntidadeFaturadoraTiss, [
     { clinicaId: CLINICA_A, _id: FATURADORA, codigo: 'FAT-01', nome: 'Faturadora de teste' },
     { clinicaId: CLINICA_B, _id: FATURADORA_EXTERNA, codigo: 'FAT-02', nome: 'Faturadora externa' }
@@ -591,6 +597,19 @@ test('autorizações exigem concessão própria e ficam desativadas com o módul
   const path = '/api/tiss/autorizacoes?data=2026-11-27';
   assert.equal((await request(makeApp(false), path)).body.code, 'TISS_DESABILITADO');
   assert.equal((await request(makeApp(), path)).status, 403);
+});
+
+test('lotes exigem capacidade, Origin, CSRF e permissão própria para download', { timeout: 4000 }, async t => {
+  const { grants } = setup(t, { capacidades: ['tiss.read'] });
+  const url = '/api/tiss/lotes/previsao';
+  assert.equal((await gravar(makeApp(false), url, {})).body.code, 'TISS_DESABILITADO');
+  const app = makeApp();
+  assert.equal((await gravar(app, url, {})).status, 403);
+  grants.mock.mockImplementation(() => query([{ revogadoEm: null, capacidades: ['tiss.read', 'tiss.billing.manage'] }]));
+  assert.equal((await gravar(app, url, {}, { ...session(), origin: 'https://teste-invalido.invalid' })).status, 403);
+  assert.equal((await gravar(app, url, {}, { ...session({ csrf: false }), origin: ORIGIN })).status, 403);
+  assert.equal((await gravar(app, url, { clinicaId: CLINICA_B })).status, 400);
+  assert.equal((await request(app, '/api/tiss/lotes/' + CLINICA_A + '/000000000001/arquivo')).status, 403);
 });
 
 test('projeção assistencial do TISS fica atrás da flag e da permissão de autorizações', { timeout: 4000 }, async t => {

@@ -39,8 +39,10 @@ function assinaturaAtiva(filtro) {
   };
 }
 
-function procurarExecucao(filtro) {
-  return ExecucaoAssistencial.findOne(filtro).read('primary').lean();
+function procurarExecucao(filtro, sessaoMongo) {
+  const query = ExecucaoAssistencial.findOne(filtro).read('primary');
+  if (sessaoMongo) query.session(sessaoMongo);
+  return query.lean();
 }
 
 function conferirRepeticao(anterior, entrada) {
@@ -142,21 +144,32 @@ async function identificarOrigensAtivas(clinicaId, registros) {
   return new Set(ativas.map(doc => doc.evolucaoId));
 }
 
-async function exigirAssinaturaAtiva(clinicaId, { evolucaoId, pacienteId, executanteId, assinadaEm }) {
-  const ativa = await Evolution.findOne(assinaturaAtiva({
+async function exigirAssinaturaAtiva(clinicaId, { evolucaoId, pacienteId, executanteId, assinadaEm }, sessaoMongo) {
+  const query = Evolution.findOne(assinaturaAtiva({
     _id: evolucaoId, patientId: pacienteId, belongsTo: executanteId, clinicaId, 'signingRecord.completedAt': assinadaEm
-  })).select('_id').read('primary').lean();
+  })).select('_id').read('primary');
+  if (sessaoMongo) query.session(sessaoMongo);
+  const ativa = await query.lean();
   if (!ativa) throw new ErroExecucao(409, 'EXECUCAO_ORIGEM_INATIVA', 'A origem clínica da execução foi alterada ou cancelada.');
 }
 
-async function obterExecucaoConvenio(clinicaId, evolucaoId) {
-  const doc = await procurarExecucao({ _id: evolucaoId, clinicaId, modalidade: 'convenio' });
+async function resguardarAssinaturaParaEmissao(clinicaId, origem, emissaoId, sessaoMongo) {
+  const { evolucaoId, pacienteId, executanteId, assinadaEm } = origem;
+  const gravado = await Evolution.updateOne(assinaturaAtiva({
+    _id: evolucaoId, patientId: pacienteId, belongsTo: executanteId, clinicaId, 'signingRecord.completedAt': assinadaEm
+  }), { $set: { tissEmissaoGuard: emissaoId } }, { session: sessaoMongo, timestamps: false });
+  if (gravado.matchedCount !== 1) throw new ErroExecucao(409, 'EXECUCAO_ORIGEM_INATIVA', 'A origem clínica da execução foi alterada ou cancelada.');
+}
+
+async function obterExecucaoConvenio(clinicaId, evolucaoId, sessaoMongo) {
+  const doc = await procurarExecucao({ _id: evolucaoId, clinicaId, modalidade: 'convenio' }, sessaoMongo);
   if (!doc) throw new ErroExecucao(404, 'EXECUCAO_NAO_ENCONTRADA', 'Execução de convênio indisponível.');
   const dados = dadosExecucao(doc);
-  await exigirAssinaturaAtiva(clinicaId, dados);
+  await exigirAssinaturaAtiva(clinicaId, dados, sessaoMongo);
   return dados;
 }
 
 module.exports = {
-  ErroExecucao, confirmarExecucao, listarExecucoesConvenio, identificarOrigensAtivas, obterExecucaoConvenio, exigirAssinaturaAtiva
+  ErroExecucao, confirmarExecucao, listarExecucoesConvenio, identificarOrigensAtivas, obterExecucaoConvenio,
+  exigirAssinaturaAtiva, resguardarAssinaturaParaEmissao
 };

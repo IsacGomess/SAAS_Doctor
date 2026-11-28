@@ -1,0 +1,287 @@
+const Patient = require('../patients/patient.model.js');
+const User = require('../users/user.model.js');
+const { ErroExecucao, obterExecucaoConvenio } = require('../patients/execucao.service.js');
+const { AutorizacaoTiss } = require('./tiss.autorizacao.model.js');
+const { estadoDasSessoes, lerSenhaAutorizacao } = require('./tiss.autorizacao.service.js');
+const {
+  CoberturaPacienteTiss, ContratoTissVersao, OperadoraTiss, EntidadeFaturadoraTiss, UnidadeExecutanteTiss,
+  CatalogoTussTiss, TermoTussTiss
+} = require('./tiss.models.js');
+const { revisaoNaData } = require('./tiss.config.service.js');
+const { impressao } = require('./tiss.arquivo.js');
+const { PADROES, CENTAVOS_MAX } = require('./tiss.xml.js');
+
+const conselhos = Object.freeze({
+  CRESS: '01', COREN: '02', CRF: '03', CREFONO: '04', CREFITO: '05', CRM: '06', CRN: '07',
+  CRO: '08', CRP: '09', CRBIO: '11', CRBM: '12', CREF: '13', CRMV: '14', CRTR: '15'
+});
+const ufs = Object.freeze({
+  RO: '11', AC: '12', AM: '13', RR: '14', PA: '15', AP: '16', TO: '17', MA: '21', PI: '22',
+  CE: '23', RN: '24', PB: '25', PE: '26', AL: '27', SE: '28', BA: '29', MG: '31', ES: '32',
+  RJ: '33', SP: '35', PR: '41', SC: '42', RS: '43', MS: '50', MT: '51', GO: '52', DF: '53'
+});
+const relogio = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/Recife', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+});
+const camposProfissional = 'name conselhoProfissional numeroRegistroProfissional conselhoUf';
+const tiposComIndicacao = new Set(['02', '03', '08', '09', '10']);
+const MAX_SESSOES_EMISSAO = 300;
+
+function dataHoraEmissao(agora) {
+  const partes = Object.fromEntries(relogio.formatToParts(agora).map(({ type, value }) => [type, value]));
+  return { data: [partes.year, partes.month, partes.day].join('-'), hora: [partes.hour, partes.minute, partes.second].join(':') };
+}
+
+function cacheDeLeituras(sessaoMongo) {
+  const cache = new Map();
+  function guardar(chave, executar) {
+    const referencia = JSON.stringify(chave);
+    if (!cache.has(referencia)) cache.set(referencia, Promise.resolve().then(executar));
+    return cache.get(referencia);
+  }
+  function um(modelo, filtro, campos) {
+    return guardar([modelo.modelName, filtro, campos], () => {
+      const consulta = modelo.findOne(filtro).select(campos).read('primary');
+      if (sessaoMongo) consulta.session(sessaoMongo);
+      return consulta.lean();
+    });
+  }
+  function vigente(modelo, filtro, data, select) {
+    return guardar([modelo.modelName, filtro, data], () => revisaoNaData(modelo, filtro, data, { sessaoMongo, select }));
+  }
+  return { guardar, um, vigente };
+}
+
+function credencial(profissional, cbo) {
+  if (!profissional) return null;
+  const conselho = conselhos[profissional.conselhoProfissional?.toUpperCase().trim()];
+  const uf = ufs[profissional.conselhoUf?.toUpperCase().trim()];
+  const nome = profissional.name;
+  const numeroConselho = profissional.numeroRegistroProfissional;
+  return conselho && uf && nome?.trim() && nome.length <= 70 && numeroConselho?.trim() && numeroConselho.length <= 15 && cbo
+    ? { nome, conselho, numeroConselho, uf, cbo } : null;
+}
+
+function validarComplementos(dados, pendencia) {
+  for (const campo of ['atendimentoRN', 'caraterAtendimento', 'tipoAtendimento', 'indicacaoAcidente',
+    'regimeAtendimento', 'dataSolicitacao', 'cboSolicitante']) {
+    if (!dados[campo]) pendencia('TISS_CAMPO_NECESSARIO', campo);
+  }
+  if (tiposComIndicacao.has(dados.tipoAtendimento) && !dados.indicacaoClinica) {
+    pendencia('TISS_CAMPO_NECESSARIO', 'indicacaoClinica');
+  }
+  if (dados.tipoAtendimento === '04' && !dados.tipoConsulta) pendencia('TISS_CAMPO_NECESSARIO', 'tipoConsulta');
+  if (dados.tipoAtendimento !== '04' && dados.tipoConsulta) pendencia('TISS_CAMPO_INCOMPATIVEL', 'tipoConsulta');
+  if (!dados.solicitanteDoContrato) {
+    if (!dados.codigoPrestadorSolicitante) pendencia('TISS_CAMPO_NECESSARIO', 'codigoPrestadorSolicitante');
+    if (!dados.nomeContratadoSolicitante) pendencia('TISS_CAMPO_NECESSARIO', 'nomeContratadoSolicitante');
+  }
+  if (dados.solicitanteDoContrato && (dados.codigoPrestadorSolicitante || dados.nomeContratadoSolicitante)) {
+    pendencia('TISS_CAMPO_INCOMPATIVEL', 'solicitanteDoContrato');
+  }
+}
+
+async function prepararItem({ doc, sessao, dados, complemento, clinicaId, dia, ler, sessaoMongo, pendencia }) {
+  const { codigoTuss, dataRealizacao } = sessao;
+  const filtro = { clinicaId, pacienteId: doc.pacienteId, codigo: doc.codigoCobertura };
+  const cobertura = await ler.vigente(CoberturaPacienteTiss, filtro, dataRealizacao, '+carteira');
+  if (!cobertura || cobertura.codigoContrato !== doc.codigoContrato || (cobertura.validadeCarteira && dataRealizacao > cobertura.validadeCarteira)) {
+    return pendencia('TISS_COBERTURA_NAO_VIGENTE', 'cobertura');
+  }
+  if (!cobertura.carteira) return pendencia('TISS_CAMPO_NECESSARIO', 'carteira');
+  const contrato = await ler.vigente(ContratoTissVersao, { clinicaId, codigo: cobertura.codigoContrato }, dataRealizacao);
+  if (!contrato?.regras || String(contrato.operadoraId) !== String(doc.operadoraId) || contrato.codigoPrestador !== doc.codigoPrestador) {
+    return pendencia('TISS_CONTRATO_NAO_VIGENTE', 'contrato');
+  }
+  const { comunicacao, regras, catalogoTussVersao } = contrato;
+  if (!Object.hasOwn(PADROES, comunicacao)) return pendencia('TISS_VERSAO_XML_INDISPONIVEL', 'comunicacao');
+  if (regras.exigirAssinaturaDigital) return pendencia('TISS_ASSINATURA_DIGITAL_NECESSARIA', 'contrato');
+  if (dataRealizacao > dia || dataRealizacao < doc.vigencia.inicio || (doc.vigencia.fim && dataRealizacao > doc.vigencia.fim)) {
+    return pendencia('TISS_SESSAO_FORA_DA_VIGENCIA', 'dataRealizacao');
+  }
+  if (dados.dataSolicitacao > dataRealizacao) return pendencia('TISS_DATA_SOLICITACAO_POSTERIOR', 'dataSolicitacao');
+  if (dados.validadeSenha && dados.validadeSenha < dataRealizacao) return pendencia('TISS_SENHA_FORA_DA_VALIDADE', 'validadeSenha');
+  if (regras.prazoEnvioDias && (Date.parse(dia) - Date.parse(dataRealizacao)) / 86_400_000 > regras.prazoEnvioDias) {
+    return pendencia('TISS_PRAZO_CONTRATUAL_EXCEDIDO', 'dataRealizacao');
+  }
+  if (!sessao.comprovacao && (regras.exigirComprovacao || sessao.origem === 'manual')) {
+    return pendencia('TISS_COMPROVACAO_NECESSARIA', 'comprovacao');
+  }
+  if ((regras.separarSeriados || regras.exigirSeriadoCompleto) && typeof dados.seriado !== 'boolean') {
+    return pendencia('TISS_CAMPO_NECESSARIO', 'seriado');
+  }
+
+  const tarifa = contrato.tarifas?.find(item => item.codigoTuss === codigoTuss);
+  if (!tarifa || (tarifa.valorCentavos === 0 && !regras.permitirValorZero)) return pendencia('TISS_TARIFA_INDISPONIVEL', 'tarifa');
+  if (!catalogoTussVersao) return pendencia('TISS_CATALOGO_NECESSARIO', 'catalogo');
+  const catalogo = await ler.um(CatalogoTussTiss, { versao: catalogoTussVersao, tabela: '22' }, 'sha256');
+  const termo = catalogo && await ler.um(TermoTussTiss, {
+    versao: catalogoTussVersao, tabela: '22', codigo: codigoTuss, inicioVigencia: { $lte: dataRealizacao },
+    $or: [{ fimVigencia: null }, { fimVigencia: { $gte: dataRealizacao } }]
+  }, 'termo');
+  if (!termo?.termo || termo.termo.length > 150) return pendencia('TISS_TERMO_INDISPONIVEL', 'codigoTuss');
+
+  const origem = sessao.realizacao.origemAssistencial;
+  if (origem) {
+    let execucao;
+    try {
+      execucao = await ler.guardar(['execucao', origem.evolucaoId], () => obterExecucaoConvenio(clinicaId, origem.evolucaoId, sessaoMongo));
+    } catch (erro) {
+      if (!(erro instanceof ErroExecucao)) throw erro;
+      return pendencia('TISS_EXECUCAO_ORIGEM_INATIVA', 'origem');
+    }
+    const item = execucao.itens.find(item => item.id === origem.itemId);
+    if (!item || execucao.pacienteId !== String(doc.pacienteId) || execucao.dataRealizacao !== dataRealizacao ||
+      item.codigoTuss !== codigoTuss || execucao.assinadaEm.getTime() !== new Date(origem.assinadaEm).getTime()) {
+      return pendencia('TISS_EXECUCAO_ORIGEM_INATIVA', 'origem');
+    }
+  }
+  if (origem && (complemento?.horaInicial || complemento?.horaFinal)) {
+    return pendencia('TISS_HORARIO_FONTE_ASSISTENCIAL', 'horarios');
+  }
+  const horaInicial = origem?.horaInicial ?? complemento?.horaInicial;
+  const horaFinal = origem?.horaFinal ?? complemento?.horaFinal;
+  if (dados.caraterAtendimento === '2' && (!horaInicial || !horaFinal)) {
+    return pendencia('TISS_HORARIOS_NECESSARIOS', 'horarios');
+  }
+  if (dados.tipoAtendimento === '02' && (!complemento?.viaAcesso || !complemento?.tecnicaUtilizada)) {
+    return pendencia('TISS_DADOS_CIRURGICOS_NECESSARIOS', 'viaAcesso');
+  }
+  const equipe = [];
+  for (const item of complemento?.equipe ?? []) {
+    const profissional = await ler.um(User, { _id: item.profissionalId, clinicaId }, camposProfissional);
+    const dadosEquipe = credencial(profissional, item.cbo);
+    if (!dadosEquipe) return pendencia('TISS_CREDENCIAL_NECESSARIA', 'equipe');
+    equipe.push({ ...dadosEquipe, id: item.profissionalId, codigoPrestador: item.codigoPrestador, grauPart: item.grauPart });
+  }
+
+  const operadora = await ler.um(OperadoraTiss, { _id: contrato.operadoraId, ativa: true }, 'registroAns');
+  const entidade = await ler.um(EntidadeFaturadoraTiss, { _id: contrato.entidadeFaturadoraId, clinicaId }, 'nome');
+  const unidade = await ler.um(UnidadeExecutanteTiss, { _id: contrato.unidadeExecutanteId, clinicaId }, 'nome cnes');
+  if (!operadora || !entidade || !unidade?.cnes) return pendencia('TISS_PERFIL_PRESTADOR_INCOMPLETO', 'estabelecimento');
+  const perfil = {
+    registroAns: operadora.registroAns, codigoPrestador: contrato.codigoPrestador,
+    entidadeId: String(entidade._id), entidadeNome: entidade.nome, unidadeId: String(unidade._id), cnes: unidade.cnes,
+    codigoContrato: contrato.codigo, contratoVersao: contrato.versao, comunicacao,
+    formatoRemessa: contrato.formatoRemessa, limiteGuias: contrato.limiteGuias, limiteArquivoBytes: regras.limiteArquivoBytes ?? null,
+    agruparPorCompetencia: regras.agruparPorCompetencia, separarSeriados: regras.separarSeriados,
+    guiaUnica: regras.guiaUnicaPorAutorizacao === true || (dados.seriado === true && regras.exigirSeriadoCompleto === true),
+    catalogoTussVersao, catalogoSha256: catalogo.sha256
+  };
+  return {
+    perfil, cobertura: { versao: cobertura.versao, carteira: cobertura.carteira },
+    item: {
+      sessaoId: sessao.id, dataRealizacao, codigoTuss, descricao: termo.termo, quantidade: 1, valorCentavos: tarifa.valorCentavos,
+      referenciaRealizacao: sessao.realizacao.referencia, comprovacao: sessao.comprovacao?.referencia ?? null,
+      origem, horaInicial, horaFinal, viaAcesso: complemento?.viaAcesso, tecnicaUtilizada: complemento?.tecnicaUtilizada, equipe
+    }
+  };
+}
+
+async function prepararAutorizacao({ doc, entrada, estado, emitidas, sessoesIds, clinicaId, dia, ler, sessaoMongo, pendencia }) {
+  const dados = entrada.dados;
+  validarComplementos(dados, pendencia);
+  const paciente = await ler.um(Patient, { _id: doc.pacienteId, clinicaId }, 'name');
+  const profissional = await ler.um(User, { _id: doc.solicitanteId, clinicaId }, camposProfissional);
+  const solicitante = credencial(profissional, dados.cboSolicitante);
+  if (!paciente) pendencia('TISS_PACIENTE_NAO_ENCONTRADO', 'paciente');
+  if (!solicitante) pendencia('TISS_CREDENCIAL_NECESSARIA', 'solicitante');
+  if (!sessoesIds.length) pendencia('TISS_SEM_SESSOES', 'sessoesIds');
+  const selecionadas = new Set(sessoesIds);
+  const complementos = new Map((entrada.linhas ?? []).map(item => [item.sessaoId, item]));
+  for (const id of complementos.keys()) {
+    if (!selecionadas.has(id)) pendencia('TISS_LINHA_FORA_DA_SELECAO', 'linhas', id);
+  }
+  const grupos = new Map();
+  for (const id of sessoesIds) {
+    const sessao = estado.sessoes.get(id);
+    if (!sessao) {
+      pendencia('TISS_SESSAO_NAO_ENCONTRADA', 'sessoesIds', id);
+      continue;
+    }
+    if (sessao.faturamento || emitidas.has(id)) {
+      pendencia('TISS_SESSAO_JA_COBRADA', 'sessoesIds', id);
+      continue;
+    }
+    const linha = await prepararItem({
+      doc, sessao, dados, complemento: complementos.get(id), clinicaId, dia, ler, sessaoMongo,
+      pendencia: (code, campo) => pendencia(code, campo, id)
+    });
+    if (!linha || !paciente || !solicitante) continue;
+    const { perfil, cobertura, item } = linha;
+    const competencia = sessao.dataRealizacao.slice(0, 7);
+    const chave = JSON.stringify([perfil.contratoVersao, cobertura.versao, perfil.agruparPorCompetencia ? competencia : null]);
+    if (!grupos.has(chave)) {
+      grupos.set(chave, {
+        perfil, competencia: perfil.agruparPorCompetencia ? competencia : null, seriado: dados.seriado === true,
+        autorizacaoId: String(doc._id), autorizacaoRevisao: doc.revisao, pacienteId: String(doc.pacienteId),
+        pacienteNome: paciente.name, coberturaVersao: cobertura.versao, carteira: cobertura.carteira,
+        codigoPrestador: perfil.codigoPrestador, cnes: perfil.cnes, contexto: dados,
+        solicitante: {
+          ...solicitante, codigoPrestador: dados.solicitanteDoContrato ? perfil.codigoPrestador : dados.codigoPrestadorSolicitante,
+          nomeContratado: dados.solicitanteDoContrato ? perfil.entidadeNome : dados.nomeContratadoSolicitante
+        },
+        autorizacao: { numeroGuia: doc.numeroGuia, data: doc.dataAutorizacao }, itens: [], totalCentavos: 0
+      });
+    }
+    const guia = grupos.get(chave);
+    guia.itens.push(item);
+    guia.totalCentavos += item.valorCentavos;
+  }
+
+  const guias = [...grupos.values()];
+  if (guias.some(guia => guia.perfil.guiaUnica)) {
+    const faltaSessao = [...estado.procedimentos.values()].some(procedimento => procedimento.disponiveis > 0);
+    if (faltaSessao || sessoesIds.length !== estado.sessoes.size || emitidas.size) pendencia('TISS_AUTORIZACAO_INCOMPLETA', 'sessoesIds');
+    if (guias.length > 1) pendencia('TISS_GUIA_UNICA_INCOMPATIVEL', 'contrato');
+  }
+  for (const guia of guias) {
+    guia.itens.sort((a, b) => a.dataRealizacao.localeCompare(b.dataRealizacao) || a.sessaoId.localeCompare(b.sessaoId));
+    if (guia.totalCentavos > CENTAVOS_MAX) pendencia('TISS_VALOR_FORA_DA_FAIXA', 'total');
+    if (guia.solicitante.nomeContratado?.length > 70) pendencia('TISS_CAMPO_INCOMPATIVEL', 'nomeContratadoSolicitante');
+  }
+  if (guias.length) {
+    const senha = lerSenhaAutorizacao(doc);
+    if (!senha && dados.validadeSenha) pendencia('TISS_CAMPO_INCOMPATIVEL', 'validadeSenha');
+    for (const guia of guias) {
+      guia.autorizacao.senha = senha;
+      guia.autorizacao.validadeSenha = senha ? dados.validadeSenha : undefined;
+    }
+  }
+  return guias;
+}
+
+async function prepararGuias({ clinicaId }, selecao, agora, sessaoMongo) {
+  const ler = cacheDeLeituras(sessaoMongo);
+  const { data: dia } = dataHoraEmissao(agora);
+  const pendencias = [];
+  const guias = [];
+  let totalSessoes = 0;
+  for (const entrada of selecao) {
+    const { autorizacaoId } = entrada;
+    const pendencia = (code, campo, sessaoId) => {
+      pendencias.push({ code, campo, autorizacaoId, ...(sessaoId ? { sessaoId } : {}) });
+      return null;
+    };
+    const doc = await ler.um(AutorizacaoTiss, { _id: autorizacaoId, clinicaId }, '+eventos +emissoes +senhaCifrada');
+    if (!doc) {
+      pendencia('TISS_AUTORIZACAO_NAO_ENCONTRADA', 'autorizacao');
+      continue;
+    }
+    const estado = estadoDasSessoes(doc, true);
+    const emitidas = new Set((doc.emissoes ?? []).map(item => String(item.sessaoId)));
+    const sessoesIds = entrada.sessoesIds ?? [...estado.sessoes.values()]
+      .filter(sessao => !sessao.faturamento && !emitidas.has(sessao.id)).map(sessao => sessao.id).sort();
+    totalSessoes += sessoesIds.length;
+    if (totalSessoes > MAX_SESSOES_EMISSAO) {
+      pendencia('TISS_SELECAO_EXCEDE_LIMITE', 'sessoesIds');
+      break;
+    }
+    guias.push(...await prepararAutorizacao({ doc, entrada, estado, emitidas, sessoesIds, clinicaId, dia, ler, sessaoMongo, pendencia }));
+  }
+  const digest = pendencias.length ? null : impressao('preparo', [selecao, guias]);
+  return { guias, pendencias, digest };
+}
+
+module.exports = { prepararGuias, dataHoraEmissao, MAX_SESSOES_EMISSAO };

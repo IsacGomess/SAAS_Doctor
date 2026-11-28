@@ -5,6 +5,7 @@ const {
   CoberturaPacienteTiss, CatalogoTussTiss, TermoTussTiss
 } = require('./tiss.models.js');
 const { ErroTiss, verificarIndicesUnicos } = require('./tiss.service.js');
+const { gravarRevisaoParaEmissao } = require('./tiss.emissao.guarda.js');
 
 const cadastros = {
   entidade: { model: EntidadeFaturadoraTiss, extra: () => ({}) },
@@ -33,7 +34,9 @@ async function registrar(model, { clinicaId, usuarioId }, operacao, entrada, pre
 
   try {
     const dados = await preparar();
-    const doc = await model.create({ ...dados, clinicaId, auditoria: { ...identidade, hash } });
+    const documento = { ...dados, clinicaId, auditoria: { ...identidade, hash } };
+    const doc = model === ContratoTissVersao || model === CoberturaPacienteTiss
+      ? await gravarRevisaoParaEmissao(model, documento) : await model.create(documento);
     return { criado: true, doc };
   } catch (error) {
     if (error.code === 11000 || (error instanceof ErroTiss && error.status === 409)) {
@@ -98,7 +101,12 @@ function dadosContrato(doc, detalhar) {
     regras: regra ? {
       autorizacao: regra.autorizacao, prazoEnvioDias: regra.prazoEnvioDias ?? null,
       limiteArquivoBytes: regra.limiteArquivoBytes ?? null,
-      agruparPorCompetencia: regra.agruparPorCompetencia, separarSeriados: regra.separarSeriados
+      agruparPorCompetencia: regra.agruparPorCompetencia, separarSeriados: regra.separarSeriados,
+      exigirSeriadoCompleto: regra.exigirSeriadoCompleto,
+      guiaUnicaPorAutorizacao: regra.guiaUnicaPorAutorizacao,
+      exigirComprovacao: regra.exigirComprovacao,
+      permitirValorZero: regra.permitirValorZero,
+      exigirAssinaturaDigital: regra.exigirAssinaturaDigital
     } : null,
     catalogoTussVersao: doc.catalogoTussVersao ?? null,
     tarifas: (doc.tarifas ?? []).map(({ codigoTuss, valorCentavos, exigeAutorizacao }) => ({
@@ -129,9 +137,11 @@ async function vigenciaEfetiva(model, filtro, doc) {
   return fimEfetivo && fimEfetivo <= inicio ? null : { inicio, fim: fimEfetivo };
 }
 
-async function revisaoNaData(model, filtro, data) {
-  const doc = await model.findOne({ ...filtro, 'vigencia.inicio': { $lte: data } })
-    .sort({ 'vigencia.inicio': -1, versao: -1 }).select('+auditoria').read('primary').lean();
+async function revisaoNaData(model, filtro, data, { sessaoMongo, select = '+auditoria' } = {}) {
+  const query = model.findOne({ ...filtro, 'vigencia.inicio': { $lte: data } })
+    .sort({ 'vigencia.inicio': -1, versao: -1 }).select(select).read('primary');
+  if (sessaoMongo) query.session(sessaoMongo);
+  const doc = await query.lean();
   // Uma revisão encerrada ou inativa continua a substituir a anterior.
   return doc && doc.ativo !== false && (!doc.vigencia.fim || data < doc.vigencia.fim) ? doc : null;
 }
@@ -331,5 +341,5 @@ async function salvarCobertura(contexto, entrada) {
 
 module.exports = {
   listarCadastro, criarCadastro, listarContratos, consultarContrato, salvarContrato, consultarTarifa,
-  listarCoberturas, consultarCobertura, salvarCobertura, consultarTermo, consultarCodigosTuss, resolverCoberturaVigente
+  listarCoberturas, consultarCobertura, salvarCobertura, consultarTermo, consultarCodigosTuss, resolverCoberturaVigente, revisaoNaData
 };

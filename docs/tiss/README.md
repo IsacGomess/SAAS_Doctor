@@ -1,11 +1,12 @@
 # MED1 · Faturamento TISS
 
-O checkout original do MED1 na branch `faturamento` contém a fundação (`f22f4f1`), a configuração contratual (`9933d97`), as autorizações e sessões (`65f7ec5`) e a integração assistencial incremental. O módulo permanece desativado por padrão.
+O checkout original do MED1 na branch `faturamento` contém a fundação (`f22f4f1`), a configuração contratual (`9933d97`), as autorizações e sessões (`65f7ec5`), a integração assistencial (`c05fae3`) e o motor SP/SADT. O módulo permanece desativado por padrão.
 
 ## Ponto de retomada
 
 - [Contratos implementados e fronteiras futuras](CONTRATOS.md)
 - [Pesquisa pública e decisões de homologação](PESQUISA.md)
+- [Motor SP/SADT, contratos e verificação isolada](MOTOR.md)
 
 O acervo original está em `Documents/ChatGPT/Med1pe DEV/plans/med1-tiss/`. Ele contém `plano.md` e `plano.html`, `matriz.md` e `matriz.html`, `prototipo.html` e seus arquivos locais, `fluxo.html`, `CONTEXTO-DA-SESSAO.md` e `evidencias/`. O acervo preserva a matriz ANS e as referências de interface, incluindo as verificações anteriores do protótipo em desktop e celular. A sessão interativa do Plan Canvas depende de loopback, que o sandbox retornou como `EPERM`. O plano renderizado localmente está disponível no acervo.
 
@@ -19,10 +20,11 @@ O acervo original está em `Documents/ChatGPT/Med1pe DEV/plans/med1-tiss/`. Ele 
 | Autorizações e sessões | `tiss.autorizacao.*.js` implementa autorizações manuais com múltiplos procedimentos, registro individual da execução, comprovação de presença, cobrança já efetuada, vigência, saldo e alertas. As ações registram autoria, referência e revisão. |
 | Integração assistencial | `patients/execucao.*.js` confirma procedimentos fora da gravação da evolução. `tiss.assistencial.*.js` projeta clínica, paciente, profissional e agenda, e o TISS vincula itens de convênio a uma autorização pela API. |
 | Catálogo TUSS | `backend/scripts/preparar-tuss22.py` verifica o SHA-256 do ZIP oficial da edição `202609` e normaliza a tabela 22 para os schemas de catálogos e termos. |
+| Motor SP/SADT | `tiss.preparo.js`, `tiss.lote.js` e `tiss.emissao.*.js` preparam guias, conferem regras, dividem e fecham lotes, e recuperam XML ou ZIP selados. `tiss.xml.js` e `tiss.xsd.js` geram e validam 4.03.00. |
 | Testes | `tissModels.test.js` e `tissRoutes.test.js` exercitam schemas e Express em processo. `tissMongo.test.js` prepara a verificação em uma instância MongoDB descartável. |
 | Continuidade | `docs/tiss/` registra a entrega, a pesquisa e os contratos. |
 
-O catálogo ANS aceita qualquer operadora identificada pelo registro. A preparação TUSS cobre a tabela 22. A publicação controlada dos catálogos, a validação com o faturista e a emissão seguem pendentes.
+O catálogo ANS aceita qualquer operadora identificada pelo registro. A preparação TUSS cobre a tabela 22. A publicação controlada dos catálogos e a homologação com o faturista e com as operadoras seguem pendentes.
 
 ## Verificação local
 
@@ -34,6 +36,8 @@ O catálogo ANS aceita qualquer operadora identificada pelo registro. A prepara�
 
 O mantenedor executou manualmente `backend/tests/tissMongo.test.js` no Mac, fora do sandbox, com MongoDB `8.0.38` local e descartável. Reportou **4 testes aprovados, 0 falhas e 0 ignorados**. A validação local está encerrada para os índices e a unicidade por clínica, a preservação de cadastros legados, a importação e consulta da edição oficial TUSS `202609` e a concorrência pela última sessão autorizada.
 
+Após o commit `c05fae3`, o mantenedor repetiu a suíte no MongoDB local descartável `8.0.38` e reportou **5 testes aprovados, 0 falhas e 0 ignorados**. A repetição cobre também a unicidade da confirmação vinculada ao agendamento e o bloqueio de novas transições com preservação da sessão após cancelamento da evolução. A validação local desse cenário assistencial está encerrada.
+
 ### Regressão da integração assistencial
 
 Base `65f7ec5`. Passaram 102 testes do backend, incluindo o ZIP oficial com transporte simulado, e 4 testes do frontend.
@@ -44,7 +48,13 @@ Base `65f7ec5`. Passaram 102 testes do backend, incluindo o ZIP oficial com tran
 | Agenda, pacientes, profissionais e clínica → execução | `tissRoutes.test.js` cobriu autoria, vínculo de agenda, data, isolamento e perda de vínculo da origem. A validação da agenda é somente leitura. |
 | Execução → autorização TISS | `tissRoutes.test.js` cobriu campo clínico excluído da projeção, origem particular excluída, saldo, repetição, duplicidade e cancelamento. |
 
-A revisão independente motivou o limite temporal de realização, a unicidade do agendamento, a revalidação antes de novas transições e a sinalização de origem inativa. O cenário novo de persistência em `tissMongo.test.js` cobre o índice de agenda e a preservação da sessão após cancelamento. No sandbox, esse teste chegou à tentativa de abrir `127.0.0.1` e foi interrompido com `EPERM`. A regressão real desse cenário novo permanece separada da validação manual concluída em `65f7ec5`.
+A revisão independente motivou o limite temporal de realização, a unicidade do agendamento, a revalidação antes de novas transições e a sinalização de origem inativa. O cenário de persistência correspondente consta da execução manual documentada acima.
+
+### Regressão do motor SP/SADT
+
+Base `c05fae3`. Passaram 115 testes do backend e 4 do frontend, sem falhas. A suíte verificou XML positivo e negativo no XSD ANS, MD5 sobre valores literais com ISO-8859-1, ordenação de elementos, ZIP, competências, limites, pendências, cancelamento e configuração concorrente, idempotência e a recuperação byte a byte do arquivo arquivado com persistência simulada. A revisão independente verificou o cálculo normativo e identificou ajustes no cache de consultas, na recuperação do comando e na guarda de fechamento. Os ensaios usaram dados sintéticos e catálogos públicos.
+
+O novo cenário de MongoDB com replica set descartável foi interrompido ao abrir loopback no sandbox (`EPERM`). A execução real dos cinco cenários anteriores está registrada acima. O comando específico para validar o fechamento transacional está em [Motor SP/SADT](MOTOR.md).
 
 Com dependências locais já disponíveis, a verificação pode ser repetida a partir de `backend/` com ambiente limpo e a suíte configurada para dados sintéticos.
 
@@ -60,14 +70,14 @@ env -i PATH="$PATH" NODE_ENV=test TISS_TEST_MONGOD=1 \
   node --test tests/tissMongo.test.js
 ```
 
-O piloto com XML oficial e medições na interface continua pendente. A meta é conferir e exportar 50 guias regulares em até 180 segundos, com dados completos.
+O piloto de portal e as medições na interface continuam pendentes. A meta é conferir e exportar 50 guias regulares em até 180 segundos, com dados completos.
 
 ## Próximas etapas e riscos
 
 1. Conferir o provisionamento, a publicação controlada dos catálogos e a configuração da chave de senha antes de habilitar o módulo. Novas alterações no modelo de persistência exigem regressão nos cenários afetados.
-2. Homologar com o faturista a seleção de cobertura, a política de vigência, a janela de envio, os limites de remessa e o agrupamento por contrato. Os parâmetros já são armazenados na revisão, e a aplicação na emissão será validada quando existir o motor de lotes.
+2. Homologar com o faturista a seleção de cobertura, a política de vigência, a janela de envio, os limites de remessa, a numeração e o agrupamento por contrato. O motor já aplica as regras parametrizadas na revisão.
 3. Homologar a identidade da guia e a evidência de sessão e cobrança por operadora. Firmar os contratos de emissão, ZIP, espelhos PDF, rejeição parcial, reapresentação, baixa e estorno. Os perfis de portal variam e requerem homologação.
-4. Verificar o novo cenário de integração em MongoDB descartável e homologar a operação de confirmação clínica, correções de sessões já vinculadas e os campos ainda pendentes para XML e espelho. Os detalhes de perfil GEAP estão nas [referências públicas](PESQUISA.md).
+4. Verificar o fechamento transacional no replica set descartável e homologar cenários de assinatura, correções de sessões já vinculadas e espelho. O perfil GEAP está nas [referências e requisitos](PESQUISA.md).
 
 ## Backlog da agenda
 

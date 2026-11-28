@@ -1,4 +1,4 @@
-const { createCipheriv, createHash, createHmac, randomBytes } = require('node:crypto');
+const { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } = require('node:crypto');
 const { Types } = require('mongoose');
 const User = require('../users/user.model.js');
 const { AutorizacaoTiss } = require('./tiss.autorizacao.model.js');
@@ -10,7 +10,7 @@ const papeisProfissionais = ['medico', 'enfermeiro', 'fisioterapeuta', 'nutricio
 const calendario = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Recife', year: 'numeric', month: '2-digit', day: '2-digit' });
 const hoje = () => calendario.format(new Date());
 const diaMs = 24 * 60 * 60 * 1000;
-const camposInternos = '+auditoria +eventos';
+const camposInternos = '+auditoria +eventos +emissoes';
 const camposLista = [
   'pacienteId solicitanteId operadoraId numeroGuia codigoCobertura coberturaVersao codigoContrato contratoVersao',
   'catalogoTussVersao dataAutorizacao vigencia procedimentos auditoria.atorId auditoria.registradoEm',
@@ -39,6 +39,21 @@ function cifrarSenha(senha, chave, { clinicaId, pacienteId, numeroGuia }) {
   cifra.setAAD(Buffer.from(JSON.stringify([clinicaId, pacienteId, numeroGuia])));
   const valor = Buffer.concat([cifra.update(senha, 'utf8'), cifra.final()]);
   return { versao: 1, nonce: nonce.toString('base64'), tag: cifra.getAuthTag().toString('base64'), valor: valor.toString('base64') };
+}
+
+function lerSenhaAutorizacao({ senhaCifrada, clinicaId, pacienteId, numeroGuia }) {
+  if (!senhaCifrada) return undefined;
+  const { cifra } = chavesDaSenha();
+  try {
+    if (senhaCifrada.versao !== 1) throw new Error('Versão da cifra.');
+    const nonce = Buffer.from(senhaCifrada.nonce, 'base64');
+    const abrir = createDecipheriv('aes-256-gcm', cifra, nonce);
+    abrir.setAAD(Buffer.from(JSON.stringify([String(clinicaId), String(pacienteId), numeroGuia])));
+    abrir.setAuthTag(Buffer.from(senhaCifrada.tag, 'base64'));
+    return abrir.update(senhaCifrada.valor, 'base64', 'utf8') + abrir.final('utf8');
+  } catch {
+    throw new ErroTiss(503, 'TISS_SENHA_INDISPONIVEL', 'Senha da autorização indisponível para emissão.');
+  }
 }
 
 function pedido({ clinicaId, usuarioId }, tipo, recurso, entrada, chaveHmac) {
@@ -158,6 +173,11 @@ async function consultarAutorizacao(clinicaId, id, { data = hoje() }) {
   for (const sessao of assistenciais) {
     if (!ativas.has(sessao.realizacao.origemAssistencial.evolucaoId)) sessao.pendenciaOrigem = 'TISS_EXECUCAO_ORIGEM_INATIVA';
   }
+  const emissoes = new Map((doc.emissoes ?? []).map(item => [String(item.sessaoId), item]));
+  for (const sessao of dados.sessoes) {
+    const emissao = emissoes.get(sessao.id);
+    if (emissao) sessao.emissao = { id: String(emissao.emissaoId), numeroGuia: emissao.numeroGuia };
+  }
   return dados;
 }
 
@@ -236,6 +256,9 @@ async function prepararEvento(doc, tipo, entrada) {
 
   const sessao = estado.sessoes.get(entrada.sessaoId);
   if (!sessao) throw new ErroTiss(404, 'TISS_SESSAO_NAO_ENCONTRADA', 'Sessão não encontrada.');
+  if (tipo === 'faturamento' && doc.emissoes?.some(item => String(item.sessaoId) === entrada.sessaoId)) {
+    throw new ErroTiss(409, 'TISS_SESSAO_EMITIDA', 'A sessão já integra uma emissão. Registre a cobrança pelo fluxo da remessa.');
+  }
   if (sessao[tipo] || (tipo === 'faturamento' && !sessao.comprovacao)) {
     throw new ErroTiss(409, 'TISS_SESSAO_ESTADO', 'A sessão não permite este registro no estado atual.');
   }
@@ -320,4 +343,7 @@ function registrarSessaoAssistencial(contexto, id, entrada) {
   });
 }
 
-module.exports = { listarAutorizacoes, consultarAutorizacao, criarAutorizacao, registrarSessao, registrarSessaoAssistencial };
+module.exports = {
+  listarAutorizacoes, consultarAutorizacao, criarAutorizacao, registrarSessao, registrarSessaoAssistencial,
+  estadoDasSessoes, lerSenhaAutorizacao
+};
