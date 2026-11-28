@@ -309,6 +309,37 @@ test('revisões de configuração gravam a guarda transacional mesmo sem a chave
   assert.equal(opcoes.session, gravar.mock.calls[0].arguments[1].session);
 });
 
+test('transação de revisão preserva E11000 e repete conflito de escrita transitório', async t => {
+  const { contrato } = preparar(t);
+  const cliente = new mongoose.mongo.MongoClient('mongodb://127.0.0.1:1/med1_tiss_fixture');
+  t.after(() => cliente.close());
+  const sessoes = [];
+  t.mock.method(mongoose.connection, 'startSession', async () => {
+    const sessao = cliente.startSession();
+    sessoes.push(sessao);
+    return sessao;
+  });
+  const tocar = t.mock.method(GuardaEmissaoTiss, 'updateOne', async () => ({ matchedCount: 1 }));
+  // Exercita Mongoose e a sessão do driver sem abrir conexão. Só a escrita no servidor é simulada.
+  const inserir = t.mock.method(ContratoTissVersao.collection, 'insertOne', async () => {
+    throw new mongoose.mongo.MongoServerError({ code: 11000, errmsg: 'Chave duplicada sintética' });
+  });
+  const revisao = { ...contrato, clinicaId: contexto.clinicaId, versao: 2 };
+  await assert.rejects(gravarRevisaoParaEmissao(ContratoTissVersao, revisao), { name: 'MongoServerError', code: 11000 });
+  assert.equal(inserir.mock.callCount(), 1);
+
+  inserir.mock.mockImplementationOnce(async () => {
+    throw new mongoose.mongo.MongoServerError({
+      code: 112, errmsg: 'Conflito de escrita sintético', errorLabels: ['TransientTransactionError']
+    });
+  });
+  inserir.mock.mockImplementation(async () => ({ acknowledged: true }));
+  assert.equal((await gravarRevisaoParaEmissao(ContratoTissVersao, revisao)).versao, 2);
+  assert.equal(inserir.mock.callCount(), 3);
+  assert.equal(tocar.mock.callCount(), 3);
+  assert.deepEqual(sessoes.map(sessao => sessao.hasEnded), [true, true]);
+});
+
 test('revisões de configuração só dispensam a transação em standalone confirmado pelo MongoDB', async t => {
   t.mock.method(mongoose.connection, 'transaction', async () => {
     throw Object.assign(new Error('Transação indisponível'), { code: 20 });
