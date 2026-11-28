@@ -6,6 +6,17 @@ const opcoesTransacao = {
   readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' }, readPreference: 'primary'
 };
 
+async function executarTransacaoEmissao(executar) {
+  const sessaoMongo = await mongoose.connection.startSession();
+  try {
+    // Cada tentativa cria documentos novos. O driver preserva o erro do servidor sem restaurar
+    // o __v de subdocumentos estritos, operação que pode mascarar o erro no rollback do Mongoose.
+    return await sessaoMongo.withTransaction(executar, opcoesTransacao);
+  } finally {
+    await sessaoMongo.endSession();
+  }
+}
+
 function tocarGuarda(clinicaId, sessaoMongo) {
   return GuardaEmissaoTiss.updateOne({ _id: String(clinicaId) }, { $inc: { revisao: 1 } }, {
     upsert: true, session: sessaoMongo
@@ -14,11 +25,11 @@ function tocarGuarda(clinicaId, sessaoMongo) {
 
 async function gravarRevisaoParaEmissao(modelo, dados) {
   try {
-    return await mongoose.connection.transaction(async sessaoMongo => {
+    return await executarTransacaoEmissao(async sessaoMongo => {
       await tocarGuarda(dados.clinicaId, sessaoMongo);
       const [doc] = await modelo.create([dados], { session: sessaoMongo });
       return doc;
-    }, opcoesTransacao);
+    });
   } catch (erro) {
     if (erro.code !== 20) throw erro;
     // Em modo standalone o fechamento é indisponível para todos os processos.
@@ -30,4 +41,4 @@ async function gravarRevisaoParaEmissao(modelo, dados) {
   }
 }
 
-module.exports = { tocarGuarda, gravarRevisaoParaEmissao, opcoesTransacao };
+module.exports = { tocarGuarda, gravarRevisaoParaEmissao, executarTransacaoEmissao };

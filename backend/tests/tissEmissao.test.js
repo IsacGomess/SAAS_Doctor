@@ -200,16 +200,22 @@ function persistenciaEmissao(t, autorizacao) {
     });
     return { modifiedCount: 1 };
   });
-  t.mock.method(mongoose.connection, 'transaction', fn => {
-    const executar = fila.then(async () => {
-      estado.transacoes += 1;
-      const sessaoMongo = { ops: [] };
-      const resposta = await fn(sessaoMongo);
-      for (const aplicar of sessaoMongo.ops) aplicar();
-      return resposta;
-    });
-    fila = executar.catch(() => {});
-    return executar;
+  t.mock.method(mongoose.connection, 'startSession', async () => {
+    const sessaoMongo = {
+      ops: [],
+      withTransaction(fn) {
+        const executar = fila.then(async () => {
+          estado.transacoes += 1;
+          const resposta = await fn(sessaoMongo);
+          for (const aplicar of sessaoMongo.ops) aplicar();
+          return resposta;
+        });
+        fila = executar.catch(() => {});
+        return executar;
+      },
+      async endSession() {}
+    };
+    return sessaoMongo;
   });
   return { emissoes, estado };
 }
@@ -341,9 +347,12 @@ test('transação de revisão preserva E11000 e repete conflito de escrita trans
 });
 
 test('revisões de configuração só dispensam a transação em standalone confirmado pelo MongoDB', async t => {
-  t.mock.method(mongoose.connection, 'transaction', async () => {
-    throw Object.assign(new Error('Transação indisponível'), { code: 20 });
-  });
+  t.mock.method(mongoose.connection, 'startSession', async () => ({
+    async withTransaction() {
+      throw Object.assign(new Error('Transação indisponível'), { code: 20 });
+    },
+    async endSession() {}
+  }));
   let topologia = { isWritablePrimary: true, setName: 'med1-test' };
   const conexao = mongoose.connection;
   const dbAnterior = Object.getOwnPropertyDescriptor(conexao, 'db');

@@ -424,7 +424,10 @@ function persistenciaConfiguracao(t, model, docs = [], defaults = {}) {
 
 function prepararConfiguracao(t, options) {
   setup(t, options);
-  t.mock.method(mongoose.connection, 'transaction', async fn => fn({ fixture: true }));
+  t.mock.method(mongoose.connection, 'startSession', async () => {
+    const sessao = { withTransaction: fn => fn(sessao), async endSession() {} };
+    return sessao;
+  });
   t.mock.method(GuardaEmissaoTiss, 'updateOne', async () => ({ matchedCount: 1 }));
   const entidades = persistenciaConfiguracao(t, EntidadeFaturadoraTiss, [
     { clinicaId: CLINICA_A, _id: FATURADORA, codigo: 'FAT-01', nome: 'Faturadora de teste' },

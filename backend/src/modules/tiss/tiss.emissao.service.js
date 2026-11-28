@@ -3,7 +3,7 @@ const { BSON } = require('mongodb');
 const { ErroExecucao, resguardarAssinaturaParaEmissao } = require('../patients/execucao.service.js');
 const { AutorizacaoTiss } = require('./tiss.autorizacao.model.js');
 const { EmissaoTiss, SequenciaEmissaoTiss } = require('./tiss.emissao.model.js');
-const { tocarGuarda, opcoesTransacao } = require('./tiss.emissao.guarda.js');
+const { tocarGuarda, executarTransacaoEmissao } = require('./tiss.emissao.guarda.js');
 const { ErroTiss, verificarIndicesUnicos } = require('./tiss.service.js');
 const { dataHoraEmissao, prepararGuias } = require('./tiss.preparo.js');
 const { dividirLotes } = require('./tiss.lote.js');
@@ -171,7 +171,7 @@ async function fecharEmissao(contexto, entrada, agora = new Date()) {
     await validarLotes(lotes);
     const { doc, autorizacoes, origens } = prepararPersistencia(filtro, comandoHash, lotes, agora);
 
-    return await mongoose.connection.transaction(async sessaoMongo => {
+    return await executarTransacaoEmissao(async sessaoMongo => {
       const repetido = await buscarComando(filtro, sessaoMongo);
       if (repetido) return confirmarRepeticao(repetido, comandoHash);
       const planoAtual = await prepararGuias(contexto, selecao, agora, sessaoMongo);
@@ -183,7 +183,7 @@ async function fecharEmissao(contexto, entrada, agora = new Date()) {
       await guardarMarcacoes(clinicaId, autorizacoes, sessaoMongo);
       await EmissaoTiss.create([doc], { session: sessaoMongo });
       return { criado: true, dados: resumoEmissao(doc) };
-    }, opcoesTransacao);
+    });
   } catch (erro) {
     const repetido = await buscarComando(filtro);
     if (repetido) return confirmarRepeticao(repetido, comandoHash);

@@ -229,9 +229,14 @@ test('MongoDB descartável impõe unicidade por clínica e preserva cadastros le
   ]);
   assert.deepEqual(corridas.map(item => item.status).sort(), ['fulfilled', 'rejected']);
   const { reason } = corridas.find(item => item.status === 'rejected');
-  assert.equal(reason.status, 409);
+  assert.equal(reason.status, 409,
+    `Rejeição da revisão: ${reason.name} (${reason.code ?? 'sem código'}) ${reason.message}`);
   assert.match(reason.code, /^TISS_(REVISAO_DESATUALIZADA|CONFIGURACAO_CONCORRENTE)$/);
   assert.equal(await ContratoTissVersao.countDocuments({ clinicaId: a.clinicaId, codigo: contrato.codigo }), 2);
+  if (replicaSet) {
+    const guarda = await GuardaEmissaoTiss.findById(a.clinicaId).lean();
+    assert.equal(guarda?.revisao, 2);
+  }
   assert.equal((await consultarContrato(a.clinicaId, contrato.codigo, { data: '2026-11-30' })).versao, 1);
   assert.equal((await consultarContrato(a.clinicaId, contrato.codigo, { data: '2026-12-01' })).versao, 2);
   await assert.rejects(consultarContrato(a.clinicaId, contrato.codigo, { data: '2027-01-01' }), { status: 404 });

@@ -56,6 +56,14 @@ Base `c05fae3`. Passaram 115 testes do backend e 4 do frontend, sem falhas. A su
 
 O novo cenário de MongoDB com replica set descartável foi interrompido ao abrir loopback no sandbox (`EPERM`). A execução real dos cinco cenários anteriores está registrada acima. O comando específico para validar o fechamento transacional está em [Motor SP/SADT](MOTOR.md).
 
+### Correção de rollback em replica set
+
+Na execução manual de `f9944a0` em MongoDB local 8.0.38, o mantenedor reportou dois testes aprovados e uma falha antes dos três cenários restantes. Na disputa de revisão contratual, um comando gravou e o outro foi rejeitado sem o status `409`.
+
+Com a sessão real do driver e a escrita simulada, o teste de regressão reproduziu a perda do `E11000`. Durante o rollback, o Mongoose tentou restaurar `__v` em um subdocumento estrito e substituiu a exceção original por `StrictModeError`. A correção usa a sessão do driver diretamente nas revisões e no fechamento, com as mesmas opções transacionais e encerramento no `finally`. A regra de unicidade por clínica e a recuperação idempotente do comando continuam no serviço. O teste real ainda exige `409` e confere que apenas revisões confirmadas incrementaram a guarda.
+
+A regressão passou com a correção e confirmou a repetição automática de um conflito de escrita rotulado. A suíte local do backend registrou 116 aprovações, 0 falhas e 1 teste opt-in ignorado. O resultado em replica set real permanece pendente. A repetição manual deve contabilizar seis testes, incluindo o fechamento concorrente com XML validado. [Comando de validação](MOTOR.md#provisionamento-local-e-teste)
+
 Com dependências locais já disponíveis, a verificação pode ser repetida a partir de `backend/` com ambiente limpo e a suíte configurada para dados sintéticos.
 
 ```sh
