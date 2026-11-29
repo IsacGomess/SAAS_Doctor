@@ -21,6 +21,7 @@ O acervo original está em `Documents/ChatGPT/Med1pe DEV/plans/med1-tiss/`. Ele 
 | Integração assistencial | `patients/execucao.*.js` confirma procedimentos fora da gravação da evolução. `tiss.assistencial.*.js` projeta clínica, paciente, profissional e agenda, e o TISS vincula itens de convênio a uma autorização pela API. |
 | Catálogo TUSS | `backend/scripts/preparar-tuss22.py` verifica o SHA-256 do ZIP oficial da edição `202609` e normaliza a tabela 22 para os schemas de catálogos e termos. |
 | Motor SP/SADT | `tiss.preparo.js`, `tiss.lote.js` e `tiss.emissao.*.js` preparam guias, conferem regras, dividem e fecham lotes, e recuperam XML ou ZIP selados. `tiss.xml.js` e `tiss.xsd.js` geram e validam 4.03.00. |
+| Interface do faturista | `frontend/src/features/tiss/` integra a fila, a correção fiscal, a previsão, o fechamento e o download ao Dashboard. [Interface e verificação](INTERFACE.md) |
 | Testes | `tissModels.test.js` e `tissRoutes.test.js` exercitam schemas e Express em processo. `tissMongo.test.js` prepara a verificação em uma instância MongoDB descartável. |
 | Continuidade | `docs/tiss/` registra a entrega, a pesquisa e os contratos. |
 
@@ -62,7 +63,9 @@ Na execução manual de `f9944a0` em MongoDB local 8.0.38, o mantenedor reportou
 
 Com a sessão real do driver e a escrita simulada, o teste de regressão reproduziu a perda do `E11000`. Durante o rollback, o Mongoose tentou restaurar `__v` em um subdocumento estrito e substituiu a exceção original por `StrictModeError`. A correção usa a sessão do driver diretamente nas revisões e no fechamento, com as mesmas opções transacionais e encerramento no `finally`. A regra de unicidade por clínica e a recuperação idempotente do comando continuam no serviço. O teste real ainda exige `409` e confere que apenas revisões confirmadas incrementaram a guarda.
 
-A regressão passou com a correção e confirmou a repetição automática de um conflito de escrita rotulado. A suíte local do backend registrou 116 aprovações, 0 falhas e 1 teste opt-in ignorado. O resultado em replica set real permanece pendente. A repetição manual deve contabilizar seis testes, incluindo o fechamento concorrente com XML validado. [Comando de validação](MOTOR.md#provisionamento-local-e-teste)
+A regressão passou com a correção e confirmou a repetição automática de um conflito de escrita rotulado. A suíte local do backend registrou 116 aprovações, 0 falhas e 1 teste opt-in ignorado.
+
+No commit `f5ce5e9`, o mantenedor repetiu a suíte em MongoDB real 8.0.38, com replica set local descartável, e reportou **6 testes aprovados, 0 falhas e 0 ignorados**. A disputa por revisão manteve o conflito esperado. O fechamento concorrente publicou somente uma emissão e arquivou o XML validado na mesma transação das reservas. A pendência transacional está encerrada para esses cenários. As duas atualizações da sequência TISS passaram a pedir o documento atualizado com `returnDocument: 'after'`. [Comando de validação](MOTOR.md#provisionamento-local-e-teste)
 
 Com dependências locais já disponíveis, a verificação pode ser repetida a partir de `backend/` com ambiente limpo e a suíte configurada para dados sintéticos.
 
@@ -85,7 +88,7 @@ O piloto de portal e as medições na interface continuam pendentes. A meta é c
 1. Conferir o provisionamento, a publicação controlada dos catálogos e a configuração da chave de senha antes de habilitar o módulo. Novas alterações no modelo de persistência exigem regressão nos cenários afetados.
 2. Homologar com o faturista a seleção de cobertura, a política de vigência, a janela de envio, os limites de remessa, a numeração e o agrupamento por contrato. O motor já aplica as regras parametrizadas na revisão.
 3. Homologar a identidade da guia e a evidência de sessão e cobrança por operadora. Firmar os contratos de emissão, ZIP, espelhos PDF, rejeição parcial, reapresentação, baixa e estorno. Os perfis de portal variam e requerem homologação.
-4. Verificar o fechamento transacional no replica set descartável e homologar cenários de assinatura, correções de sessões já vinculadas e espelho. O perfil GEAP está nas [referências e requisitos](PESQUISA.md).
+4. Homologar cenários de assinatura, correções de sessões já vinculadas e espelho. O perfil GEAP está nas [referências e requisitos](PESQUISA.md).
 
 ## Backlog da agenda
 

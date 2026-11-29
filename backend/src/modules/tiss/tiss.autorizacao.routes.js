@@ -4,7 +4,8 @@ const { validateOrigin, doubleCsrfProtection } = require('../../middlewares/csrf
 const { codigoTuss22 } = require('./tiss.models.js');
 const { MAX_SESSOES_AUTORIZADAS, procedimentosValidos } = require('./tiss.autorizacao.model.js');
 const { id, codigo, requestId, dia, pagina, validar, leitura, escrita } = require('./tiss.http.js');
-const { listarAutorizacoes, consultarAutorizacao, criarAutorizacao, registrarSessao, registrarSessaoAssistencial } = require('./tiss.autorizacao.service.js');
+const { listarAutorizacoes, listarFilaFaturamento, consultarAutorizacao, criarAutorizacao, registrarSessao,
+  registrarSessaoAssistencial } = require('./tiss.autorizacao.service.js');
 
 const textoValido = value => value.isWellFormed() && !/[\x00-\x1f\x7f]/.test(value);
 const identificador = max => z.string().trim().min(1).max(max).refine(textoValido);
@@ -30,15 +31,24 @@ const realizacao = z.strictObject({ codigoTuss: tuss, dataRealizacao: dia, refer
 const realizacaoAssistencial = z.strictObject({ evolucaoId: id, itemId: id, requestId });
 const registro = z.strictObject({ referencia, requestId });
 const filtroAutorizacoes = pagina.extend({ pacienteId: id.optional(), data: dia.optional() });
+const filtroFila = pagina.extend({ pacienteId: id.optional(), visao: z.literal('faturamento') });
 const consulta = z.strictObject({ data: dia.optional() });
 
-function criarRotasAutorizacao() {
+function criarRotasAutorizacao(exigirAutorizacoes, exigirEmissao) {
   const routes = express.Router();
   const proteger = [validateOrigin, doubleCsrfProtection];
 
-  routes.get('/', async (req, res) => {
-    leitura(res, await listarAutorizacoes(req.tiss.clinicaId, validar(filtroAutorizacoes, req.query)));
+  routes.get('/', (req, res, next) => {
+    const exigir = req.query.visao === 'faturamento' ? exigirEmissao : exigirAutorizacoes;
+    exigir(req, res, next);
+  }, async (req, res) => {
+    const { clinicaId } = req.tiss;
+    const dados = req.query.visao === 'faturamento'
+      ? await listarFilaFaturamento(clinicaId, validar(filtroFila, req.query))
+      : await listarAutorizacoes(clinicaId, validar(filtroAutorizacoes, req.query));
+    leitura(res, dados);
   });
+  routes.use(exigirAutorizacoes);
   routes.post('/', proteger, async (req, res) => {
     escrita(res, await criarAutorizacao(req.tiss, validar(novaAutorizacao, req.body)));
   });

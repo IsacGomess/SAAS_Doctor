@@ -1,0 +1,25 @@
+{
+  "contract": "../INTERFACE.md",
+  "targetViewports": ["1440x900", "768x1024", "390x844"],
+  "accessibility": {
+    "status": "pass",
+    "evidence": "O Safari conferiu o foco inicial, Escape, retorno ao acionador e seleção de aba via Home. Os controles amostrados no tablet e celular mediram pelo menos 44 px. A amostra de contraste ficou acima de 4,5:1. A folha contém estilos de foco visível e de redução de movimento."
+  },
+  "responsive": {
+    "status": "pass",
+    "evidence": "A tabela deu lugar às fichas nas duas larguras menores. O nome comprido e os filtros foram inspecionados no Safari. O ensaio mediu a largura real do painel sem rolagem horizontal nas três larguras."
+  },
+  "contentStates": {
+    "loading": { "status": "pass", "evidence": "O ensaio aguardou a verificação de acesso e viu o estado de carregamento antes de receber a fila." },
+    "empty": { "status": "pass", "evidence": "A busca por um paciente inexistente apresentou estado vazio, e limpar filtros restaurou as autorizações." },
+    "error": { "status": "pass", "evidence": "O erro sintético de consulta mostrou mensagem e ação de repetir. Uma falha de fechamento manteve a chave da solicitação na nova tentativa." },
+    "partial": { "status": "pass", "evidence": "O bloqueio da origem manteve as demais guias selecionáveis. A aba de retornos informou a indisponibilidade com acesso ao histórico." },
+    "success": { "status": "pass", "evidence": "A revisão de 50 guias abriu a prévia por guia, confirmou lotes, acionou os downloads de teste e exibiu o histórico." },
+    "permission": { "status": "pass", "evidence": "Um contexto sem acesso exibiu a restrição e deixou a fila fora do DOM." }
+  },
+  "renderedEvidence": [
+    { "viewport": "1440x900", "artifact": "interface-safari.json", "observation": "A tabela manteve nomes, filtros, contagens e situações alinhados. Fluxo de 50 guias aprovado." },
+    { "viewport": "768x1024", "artifact": "interface-safari.json", "observation": "O layout combinou fichas e controles de 44 px, com a navegação existente do Dashboard. Fluxo aprovado." },
+    { "viewport": "390x844", "artifact": "interface-safari.json", "observation": "As abas, indicadores e filtros couberam no painel com fichas e controles de 44 px. Fluxo aprovado." }
+  ]
+}

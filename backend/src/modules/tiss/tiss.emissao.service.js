@@ -69,10 +69,10 @@ async function reservarNumeros(quantidade) {
   const incremento = { $inc: { valor: quantidade } };
   let sequencia;
   try {
-    sequencia = await SequenciaEmissaoTiss.findOneAndUpdate(filtro, incremento, { upsert: true, new: true }).lean();
+    sequencia = await SequenciaEmissaoTiss.findOneAndUpdate(filtro, incremento, { upsert: true, returnDocument: 'after' }).lean();
   } catch (erro) {
     if (erro.code !== 11000) throw erro;
-    sequencia = await SequenciaEmissaoTiss.findOneAndUpdate(filtro, incremento, { new: true }).lean();
+    sequencia = await SequenciaEmissaoTiss.findOneAndUpdate(filtro, incremento, { returnDocument: 'after' }).lean();
   }
   if (!Number.isSafeInteger(sequencia?.valor) || sequencia.valor > SEQUENCIA_MAX || sequencia.valor < quantidade) {
     throw new ErroTiss(503, 'TISS_NUMERACAO_INDISPONIVEL', 'Sequência de numeração TISS indisponível.');

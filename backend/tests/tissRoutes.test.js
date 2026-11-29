@@ -633,6 +633,53 @@ const autorizacao = {
 };
 const sessaoRealizada = { codigoTuss: CODIGO_TUSS, dataRealizacao: '2026-11-25', referencia: 'execucao-sim:item-1', requestId: solicitacao(50) };
 
+test('visão de faturamento pagina sessões pendentes e preserva as permissões da autorização', { timeout: 4000 }, async t => {
+  const { grants } = setup(t, { capacidades: ['tiss.read', 'tiss.billing.manage'] });
+  const ids = [1, 2, 3, 4].map(valor => String(valor).padStart(24, '0'));
+  const eventos = ids.map(sessaoId => ({
+    sessaoId, tipo: 'realizacao', codigoTuss: CODIGO_TUSS, dataRealizacao: '2026-11-25', referencia: 'sim:privada'
+  }));
+  const doc = { ...autorizacao, _id: ids[0], operadoraId: OPERADORA, senhaCifrada: 'sim:segredo',
+    eventos: [...eventos, { sessaoId: ids[1], tipo: 'comprovacao' }, { sessaoId: ids[2], tipo: 'faturamento' }],
+    emissoes: [{ sessaoId: ids[3] }] };
+  const buscar = t.mock.method(AutorizacaoTiss, 'find', filtro => {
+    assert.deepEqual(filtro, { clinicaId: CLINICA_A, 'eventos.tipo': 'realizacao', _id: { $lt: ids[3] } });
+    const resultado = query([doc, { ...doc, _id: ids[1] }]);
+    resultado.schemaLevelProjections = () => resultado;
+    return resultado;
+  });
+  t.mock.method(Patient, 'find', filtro => {
+    assert.deepEqual(filtro, { clinicaId: CLINICA_A, _id: { $in: [PACIENTE] } });
+    return query([{ _id: PACIENTE, name: 'Paciente sintético' }]);
+  });
+  t.mock.method(User, 'find', filtro => {
+    assert.deepEqual(filtro, { clinicaId: CLINICA_A, _id: { $in: [SOLICITANTE] } });
+    return query([{ _id: SOLICITANTE, name: 'Solicitante sintética' }]);
+  });
+
+  const app = makeApp();
+  const url = AUTORIZACOES + '?visao=faturamento&limite=1&cursor=' + ids[3];
+  assert.equal((await request(makeApp(false), url)).body.code, 'TISS_DESABILITADO');
+  assert.equal((await request(app, AUTORIZACOES)).status, 403);
+  assert.equal((await request(app, AUTORIZACOES + '/' + ids[0])).status, 403);
+  assert.equal((await gravar(app, AUTORIZACOES + '/' + ids[0] + '/sessoes/' + ids[1] + '/comprovacao', {})).status, 403);
+  assert.equal((await request(app, url + '&clinicaId=' + CLINICA_B)).status, 400);
+  const resposta = await request(app, url);
+  assert.equal(resposta.status, 200);
+  assert.equal(resposta.headers['cache-control'], 'private, no-store');
+  const { itens: [item], proximoCursor } = resposta.body.data;
+  assert.equal(proximoCursor, ids[0]);
+  assert.equal(item.pacienteNome, 'Paciente sintético');
+  assert.equal(item.solicitanteNome, 'Solicitante sintética');
+  assert.deepEqual(item.sessoes.map(sessao => [sessao.id, sessao.pendencias]), [
+    [ids[0], ['TISS_COMPROVACAO_NECESSARIA']], [ids[1], []]
+  ]);
+  assert.doesNotMatch(JSON.stringify(item), /senhaCifrada|sim:privada|sim:segredo|auditoria/);
+  grants.mock.mockImplementation(() => query([{ revogadoEm: null, capacidades: ['tiss.read', 'tiss.auth.manage'] }]));
+  assert.equal((await request(app, url)).status, 403);
+  assert.equal(buscar.mock.callCount(), 1);
+});
+
 function prepararAutorizacoes(t) {
   t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-27T15:00:00.000Z') });
   const config = prepararConfiguracao(t, { capacidades: ['tiss.read', 'tiss.auth.manage'] });

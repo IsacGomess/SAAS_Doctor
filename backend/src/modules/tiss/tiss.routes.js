@@ -90,7 +90,7 @@ function createTissRoutes({ enabled = () => process.env.TISS_ENABLED === 'true' 
   });
 
   routes.use(criarRotasConfiguracao(exigirConfiguracao));
-  routes.use('/autorizacoes', exigirAutorizacoes, criarRotasAutorizacao());
+  routes.use('/autorizacoes', criarRotasAutorizacao(exigirAutorizacoes, exigirEmissao));
   routes.use('/execucoes', exigirAutorizacoes, criarRotasAssistenciais());
   routes.use('/lotes', exigirEmissao, criarRotasEmissao(exigirDownload));
 

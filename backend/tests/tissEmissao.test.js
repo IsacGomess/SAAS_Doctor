@@ -187,7 +187,9 @@ function persistenciaEmissao(t, autorizacao) {
     session.ops.push(() => emissoes.push(doc));
     return [doc];
   });
-  t.mock.method(SequenciaEmissaoTiss, 'findOneAndUpdate', (_filtro, op) => consulta(() => {
+  t.mock.method(SequenciaEmissaoTiss, 'findOneAndUpdate', (_filtro, op, opcoes) => consulta(() => {
+    assert.equal(opcoes.returnDocument, 'after');
+    assert.equal(Object.hasOwn(opcoes, 'new'), false);
     estado.contador += op.$inc.valor;
     return { valor: estado.contador };
   }));

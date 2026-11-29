@@ -1,0 +1,19 @@
+{
+  "navegador": "Safari 26.2",
+  "ambiente": "React do MED1 em arquivo local, transporte HTTP sintético",
+  "roteiroAprovado": [
+    "Permissão sem exposição de dados",
+    "Carregamento e recuperação da consulta",
+    "Filtros, página seguinte e 50 seleções elegíveis",
+    "Foco inicial, Escape e retorno à fila",
+    "Pendência impeditiva e correção em massa",
+    "Fechamento, repetição idempotente, XML, ZIP e histórico",
+    "Configurações, retornos indisponíveis e teclado nas abas"
+  ],
+  "resultados": [
+    { "viewport": "1440x900", "fila": "tabela", "semRolagemHorizontal": true, "menorControle": 38, "linhaVisivel": true, "duracaoEnsaioMs": 871 },
+    { "viewport": "768x1024", "fila": "fichas", "semRolagemHorizontal": true, "menorControle": 44, "linhaVisivel": true, "duracaoEnsaioMs": 888 },
+    { "viewport": "390x844", "fila": "fichas", "semRolagemHorizontal": true, "menorControle": 44, "linhaVisivel": true, "duracaoEnsaioMs": 879 }
+  ],
+  "contrasteAmostrado": { "acaoPrimaria": 6.3, "textoSecundario": 5.96, "bloqueio": 7.06, "aConferir": 6.18 }
+}

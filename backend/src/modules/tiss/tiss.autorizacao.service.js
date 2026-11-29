@@ -1,7 +1,9 @@
 const { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } = require('node:crypto');
 const { Types } = require('mongoose');
+const Patient = require('../patients/patient.model.js');
 const User = require('../users/user.model.js');
 const { AutorizacaoTiss } = require('./tiss.autorizacao.model.js');
+const { OperadoraTiss } = require('./tiss.models.js');
 const { consultarCodigosTuss, resolverCoberturaVigente } = require('./tiss.config.service.js');
 const { consultarExecucao, identificarOrigensAtivas, revalidarAssinatura } = require('./tiss.assistencial.service.js');
 const { ErroTiss, verificarIndicesUnicos } = require('./tiss.service.js');
@@ -162,6 +164,77 @@ async function listarAutorizacoes(clinicaId, { pacienteId, cursor, limite, data 
     .select(camposLista).schemaLevelProjections(false).read('primary').lean();
   const itens = docs.slice(0, limite).map(doc => resumo(doc, data, false));
   return { itens, proximoCursor: docs.length > limite ? itens.at(-1).id : null };
+}
+
+// A fila usa apenas informações fiscais e os nomes necessários para conferência.
+async function listarFilaFaturamento(clinicaId, { pacienteId, cursor, limite }) {
+  const docs = await AutorizacaoTiss.find({
+    clinicaId, 'eventos.tipo': 'realizacao', ...(pacienteId ? { pacienteId } : {}), ...(cursor ? { _id: { $lt: cursor } } : {})
+  }).sort({ _id: -1 }).limit(limite + 1).select([
+    'pacienteId solicitanteId operadoraId numeroGuia codigoContrato procedimentos',
+    'eventos.tipo eventos.sessaoId eventos.codigoTuss eventos.dataRealizacao eventos.origemAssistencial',
+    'emissoes.sessaoId'
+  ].join(' ')).schemaLevelProjections(false).read('primary').lean();
+  const pagina = docs.slice(0, limite);
+  const proximoCursor = docs.length > limite ? String(pagina.at(-1)._id) : null;
+  const origens = [];
+  const grupos = [];
+  for (const doc of pagina) {
+    const finalizadas = new Set((doc.emissoes ?? []).map(item => String(item.sessaoId)));
+    const eventosRealizacao = new Map(doc.eventos.filter(evento => evento.tipo === 'realizacao').map(evento => [
+      String(evento.sessaoId), evento.origemAssistencial
+    ]));
+    const sessoes = [...estadoDasSessoes(doc).sessoes.values()].filter(sessao => !sessao.faturamento && !finalizadas.has(sessao.id));
+    if (!sessoes.length) continue;
+    for (const sessao of sessoes) {
+      const origem = eventosRealizacao.get(sessao.id);
+      if (!origem) continue;
+      origens.push({
+        evolucaoId: String(origem.evolucaoId), assinadaEm: origem.assinadaEm,
+        executanteId: String(origem.executanteId), pacienteId: String(doc.pacienteId)
+      });
+    }
+    grupos.push({ doc, sessoes, eventosRealizacao });
+  }
+  if (!grupos.length) return { itens: [], proximoCursor };
+
+  const pacientesIds = [...new Set(grupos.map(({ doc }) => String(doc.pacienteId)))];
+  const profissionaisIds = [...new Set([...grupos.map(({ doc }) => String(doc.solicitanteId)), ...origens.map(doc => doc.executanteId)])];
+  const operadorasIds = [...new Set(grupos.map(({ doc }) => String(doc.operadoraId)))];
+  const [pacientes, profissionais, operadoras, ativas] = await Promise.all([
+    Patient.find({ clinicaId, _id: { $in: pacientesIds } }).select('name').read('primary').lean(),
+    User.find({ clinicaId, _id: { $in: profissionaisIds } }).select('name').read('primary').lean(),
+    OperadoraTiss.find({ _id: { $in: operadorasIds } }).select('nome').read('primary').lean(),
+    identificarOrigensAtivas(clinicaId, origens)
+  ]);
+  const nomes = (docs, campo) => new Map(docs.map(doc => [String(doc._id), doc[campo]]));
+  const porPaciente = nomes(pacientes, 'name');
+  const porProfissional = nomes(profissionais, 'name');
+  const porOperadora = nomes(operadoras, 'nome');
+  const itens = grupos.map(({ doc, sessoes, eventosRealizacao }) => {
+    const pacienteId = String(doc.pacienteId);
+    const solicitanteId = String(doc.solicitanteId);
+    const operadoraId = String(doc.operadoraId);
+    const pacienteNome = porPaciente.get(pacienteId) ?? null;
+    return {
+      id: String(doc._id), pacienteId, pacienteNome, solicitanteId, solicitanteNome: porProfissional.get(solicitanteId) ?? null,
+      operadoraId, operadoraNome: porOperadora.get(operadoraId) ?? null, numeroGuia: doc.numeroGuia, codigoContrato: doc.codigoContrato,
+      sessoes: sessoes.map(sessao => {
+        const origem = eventosRealizacao.get(sessao.id);
+        const executanteId = origem ? String(origem.executanteId) : null;
+        const pendencias = [];
+        if (!pacienteNome) pendencias.push('TISS_PACIENTE_NAO_ENCONTRADO');
+        if (origem && !ativas.has(String(origem.evolucaoId))) pendencias.push('TISS_EXECUCAO_ORIGEM_INATIVA');
+        if (!origem && !sessao.comprovacao) pendencias.push('TISS_COMPROVACAO_NECESSARIA');
+        return {
+          id: sessao.id, codigoTuss: sessao.codigoTuss, dataRealizacao: sessao.dataRealizacao, comprovada: Boolean(sessao.comprovacao),
+          executanteId, executanteNome: porProfissional.get(executanteId) ?? null, origem: sessao.origem, pendencias,
+          horaInicial: origem?.horaInicial ?? null, horaFinal: origem?.horaFinal ?? null
+        };
+      }).sort((a, b) => b.dataRealizacao.localeCompare(a.dataRealizacao) || a.id.localeCompare(b.id))
+    };
+  });
+  return { itens, proximoCursor };
 }
 
 async function consultarAutorizacao(clinicaId, id, { data = hoje() }) {
@@ -344,6 +417,6 @@ function registrarSessaoAssistencial(contexto, id, entrada) {
 }
 
 module.exports = {
-  listarAutorizacoes, consultarAutorizacao, criarAutorizacao, registrarSessao, registrarSessaoAssistencial,
+  listarAutorizacoes, listarFilaFaturamento, consultarAutorizacao, criarAutorizacao, registrarSessao, registrarSessaoAssistencial,
   estadoDasSessoes, lerSenhaAutorizacao
 };
