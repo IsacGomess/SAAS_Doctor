@@ -27,6 +27,8 @@ O acervo original está em `Documents/ChatGPT/Med1pe DEV/plans/med1-tiss/`. Ele 
 
 O catálogo ANS aceita qualquer operadora identificada pelo registro. A preparação TUSS cobre a tabela 22. A publicação controlada dos catálogos e a homologação com o faturista e com as operadoras seguem pendentes.
 
+O backend pode habilitar o TISS no `npm run dev` e provisionar a concessão da conta administrativa indicada em um perfil de teste local. [Configuração de desenvolvimento](DESENVOLVIMENTO.md)
+
 ## Verificação local
 
 - Passaram 97 testes do backend, incluindo o teste com o ZIP local, e 4 testes do frontend. A suíte Express em processo verificou JWT, Origin, CSRF e capacidade específica. O primeiro cenário de autorizações falhou antes da implementação porque a rota ainda estava ausente. Os testes seguintes cobriram data de execução, esgotamento por procedimento, repetição idempotente e disputa pela última sessão.

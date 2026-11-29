@@ -53,9 +53,10 @@ const PORT = process.env.PORT || 3000;
 
 mongoose.connection.on('error', (err) => console.error('Erro de conexão com o MongoDB:', err)); // Adiciona um listener para erros de conexão do MongoDB
 
-async function startServer() {
+async function startServer({ clienteMongo } = {}) {
   try {
-    await mongoose.connect(process.env.MONGO_URI);
+    if (clienteMongo) mongoose.connection.setClient(clienteMongo);
+    else await mongoose.connect(process.env.MONGO_URI);
     await Promise.all([Subscription.init(), ProcessedWebhookEvent.init()]);
 
     console.log('Conectado ao MongoDB');
@@ -111,4 +112,6 @@ app.use((err, req, res, next) => {
     message: 'Erro interno do servidor'
   });
 });
-startServer();
+if (require.main === module) startServer();
+
+module.exports = { startServer };
