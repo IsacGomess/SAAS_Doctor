@@ -7,6 +7,7 @@ import { DadosEmComum, EditarGuia, Pendencias } from './ConferenciaTiss';
 import { LotesArquivados } from './LotesTiss';
 import { useConsultaTiss } from './useConsultaTiss';
 import { ExecucoesPendentesTiss } from './ExecucoesPendentesTiss';
+import { ErroAcao } from './ErrosFormulario';
 
 const primeiraPagina = signal => consultarFila(undefined, signal);
 const opcoes = mapa => [...mapa].filter(([, nome]) => nome).sort((a, b) => a[1].localeCompare(b[1], 'pt-BR'));
@@ -356,7 +357,8 @@ export function FilaTiss({ podeBaixar, podeComprovar, abrirLotes, abrirContrato 
     {drawer?.tipo === 'previa' && <Drawer titulo={resultado ? 'Lotes arquivados' : 'Revisão do lote'} contexto="Faturamento SP/SADT"
       fechar={() => setDrawer(null)} ocupado={ocupada} rodape={resultado
         ? <button className="tiss-acao tiss-primaria" onClick={() => { setDrawer(null); abrirLotes(); }}>Ver histórico</button>
-        : <><button className="tiss-acao" disabled={ocupada} onClick={() => setDrawer(null)}>Voltar à fila</button>
+        : <><ErroAcao mensagem={falha || (previa && !previa.valida && 'Corrija as pendências da conferência antes de confirmar o fechamento.')} />
+          <button className="tiss-acao" disabled={ocupada} onClick={() => setDrawer(null)}>Voltar à fila</button>
           {previa?.pendencias.some(p => p.autorizacaoId) && <button className="tiss-acao" onClick={retirarImpedidas}>Retirar impedidas</button>}
           {falha && !previa && <button className="tiss-acao tiss-primaria" onClick={prever} disabled={ocupada}>Revalidar seleção</button>}
           {previa?.valida && <button className="tiss-acao tiss-primaria" onClick={fecharLote} disabled={ocupada || !comando}>
@@ -364,7 +366,6 @@ export function FilaTiss({ podeBaixar, podeComprovar, abrirLotes, abrirContrato 
           </button>}</>}>
       {operacao === 'prevendo' && <Estado titulo="Validando seleção no motor TISS" carregando />}
       {operacao === 'fechando' && <Aviso>Arquivando os lotes e reservando as sessões. Aguarde a confirmação.</Aviso>}
-      {falha && <Aviso tom="erro">{falha}</Aviso>}
       {resultado ? <>
         <Aviso tom="sucesso">O fechamento foi confirmado. Os arquivos estão no histórico.</Aviso>
         <LotesArquivados emissao={resultado} podeBaixar={podeBaixar} />

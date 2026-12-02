@@ -103,10 +103,40 @@ async function verificarIndicesUnicos(model) {
 }
 
 function resolverRepeticao(vinculo, convenioId, operadoraId) {
-  if (String(vinculo.convenioId) !== convenioId || String(vinculo.operadoraId) !== operadoraId) {
+  if ((convenioId && String(vinculo.convenioId) !== convenioId) || String(vinculo.operadoraId) !== operadoraId) {
     throw new ErroTiss(409, 'TISS_SOLICITACAO_DIVERGENTE', 'A solicitação já foi usada com outros dados.');
   }
   return { criado: false, dados: dadosVinculo(vinculo) };
+}
+
+async function buscarVinculoDaOperadora(clinicaId, operadoraId) {
+  const vinculos = await ConvenioOperadora.find({ clinicaId, operadoraId })
+    .select('convenioId operadoraId createdAt').read('primary').lean();
+  if (!vinculos.length) return null;
+  const ativo = await Convenio.findOne({ clinicaId, _id: { $in: vinculos.map(item => item.convenioId) }, ativo: true })
+    .sort({ _id: 1 }).select('_id').read('primary').lean();
+  if (!ativo) {
+    throw new ErroTiss(409, 'TISS_CONVENIO_INATIVO', 'O convênio desta operadora está indisponível. Confira o cadastro em Minha Clínica.');
+  }
+  return vinculos.find(item => String(item.convenioId) === String(ativo._id));
+}
+
+async function obterConvenioPorNome(clinicaId, nome) {
+  const filtro = { clinicaId, nome };
+  const buscar = () => Convenio.findOne(filtro).collation({ locale: 'pt', strength: 1 })
+    .sort({ ativo: -1, _id: 1 }).select('ativo').read('primary').lean();
+  let convenio = await buscar();
+  if (!convenio) {
+    try {
+      convenio = await Convenio.create({ ...filtro, ativo: true });
+    } catch (erro) {
+      if (erro.code !== 11000 || !(convenio = await buscar())) throw erro;
+    }
+  }
+  if (!convenio.ativo) {
+    throw new ErroTiss(409, 'TISS_CONVENIO_INATIVO', 'Reative o convênio em Minha Clínica ou selecione outro cadastro existente.');
+  }
+  return String(convenio._id);
 }
 
 async function criarVinculo({ clinicaId, usuarioId }, { convenioId, operadoraId, requestId }) {
@@ -118,28 +148,50 @@ async function criarVinculo({ clinicaId, usuarioId }, { convenioId, operadoraId,
   const anterior = await buscarSolicitacao();
   if (anterior) return resolverRepeticao(anterior, convenioId, operadoraId);
 
-  const convenio = await Convenio.findOne({ clinicaId, _id: convenioId, ativo: true }).select('_id').lean();
-  if (!convenio) {
-    throw new ErroTiss(404, 'TISS_CONVENIO_NAO_ENCONTRADO', 'Convênio ativo não encontrado.');
+  if (convenioId) {
+    const convenio = await Convenio.findOne({ clinicaId, _id: convenioId, ativo: true }).select('_id').read('primary').lean();
+    if (!convenio) throw new ErroTiss(404, 'TISS_CONVENIO_NAO_ENCONTRADO', 'Convênio ativo não encontrado.');
   }
   await verificarIndicesUnicos(OperadoraTiss);
-  const operadora = await OperadoraTiss.findOne({ _id: operadoraId, ativa: true }).select('_id').lean();
+  const operadora = await OperadoraTiss.findOne({ _id: operadoraId, ativa: true }).select('nome registroAns').read('primary').lean();
   if (!operadora) {
     throw new ErroTiss(404, 'TISS_OPERADORA_NAO_ENCONTRADA', 'Operadora ativa não encontrada.');
   }
 
-  try {
-    const vinculo = await ConvenioOperadora.create({ ...solicitacao, convenioId, operadoraId });
-    return { criado: true, dados: dadosVinculo(vinculo) };
-  } catch (error) {
-    if (error.code !== 11000) throw error;
+  async function gravar(idConvenio) {
+    try {
+      const vinculo = await ConvenioOperadora.create({ ...solicitacao, convenioId: idConvenio, operadoraId });
+      return { criado: true, dados: dadosVinculo(vinculo) };
+    } catch (error) {
+      if (error.code !== 11000) throw error;
 
-    const repetido = await buscarSolicitacao();
-    if (repetido) return resolverRepeticao(repetido, convenioId, operadoraId);
-    if (await buscarVinculo(clinicaId, convenioId)) {
-      throw new ErroTiss(409, 'TISS_CONVENIO_JA_VINCULADO', 'O convênio já está vinculado a uma operadora.');
+      const repetido = await buscarSolicitacao();
+      if (repetido) return resolverRepeticao(repetido, convenioId, operadoraId);
+      const vinculado = await buscarVinculo(clinicaId, idConvenio);
+      if (vinculado) {
+        if (!convenioId && String(vinculado.operadoraId) === operadoraId) {
+          return { criado: false, dados: dadosVinculo(vinculado) };
+        }
+        throw new ErroTiss(409, 'TISS_CONVENIO_JA_VINCULADO', 'O convênio já está vinculado a uma operadora.');
+      }
+      throw error;
     }
-    throw error;
+  }
+
+  if (convenioId) return gravar(convenioId);
+
+  const vinculoExistente = await buscarVinculoDaOperadora(clinicaId, operadoraId);
+  if (vinculoExistente) return { criado: false, dados: dadosVinculo(vinculoExistente) };
+
+  await verificarIndicesUnicos(Convenio);
+  const principal = await obterConvenioPorNome(clinicaId, operadora.nome);
+  try {
+    return await gravar(principal);
+  } catch (erro) {
+    if (erro.code !== 'TISS_CONVENIO_JA_VINCULADO') throw erro;
+    // Algumas operadoras têm o mesmo nome fantasia. O registro ANS distingue os cadastros.
+    const nome = `${operadora.nome} · ANS ${operadora.registroAns}`;
+    return gravar(await obterConvenioPorNome(clinicaId, nome));
   }
 }
 

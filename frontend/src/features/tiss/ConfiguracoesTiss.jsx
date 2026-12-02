@@ -1,63 +1,77 @@
-import { useCallback, useState } from 'react';
-import { consultarCadastro, consultarContrato, consultarEdicoesTuss, consultarVinculos } from './tissApi';
+import { useCallback, useId, useState } from 'react';
+import { consultarCadastro, consultarContrato, consultarEdicoesTuss, consultarVinculos, listarTodas } from './tissApi';
 import { dataBR, erroTiss, momentoBR, valorBR } from './selecaoTiss';
 import { Aviso, Drawer, Estado, Icone } from './PainelTiss';
 import { useConsultaTiss } from './useConsultaTiss';
 import { FormularioContrato, FormularioPrestador } from './FormulariosConfigTiss';
-import { CatalogoOperadorasTiss, VinculosOperadorasTiss } from './VinculosOperadorasTiss';
+import { VinculosOperadorasTiss } from './VinculosOperadorasTiss';
+import { versoesAtuais } from './operacaoTiss';
 
-const cadastros = [
-  ['/entidades-faturadoras', 'Faturadoras'], ['/unidades-executantes', 'Unidades executantes'],
-  ['/operadoras', 'Operadoras ANS'], ['/convenios/vinculos', 'Convênios vinculados'],
-  ['/contratos', 'Contratos']
-];
+const faturadoras = '/entidades-faturadoras';
+const unidades = '/unidades-executantes';
+const convenios = '/convenios/vinculos';
+const contratos = '/contratos';
+const grupos = [[faturadoras, 'Dados da clínica'], [convenios, 'Convênios'], [contratos, 'Contratos e tarifas']];
+const estadoContrato = { rascunho: 'Rascunho', futuro: 'Publicado · Vigência futura', vigente: 'Publicado · Vigente',
+  vencido: 'Publicado · Vencido', inativo: 'Publicado · Inativo' };
 
 async function consultarPreparacao(signal) {
-  const resultados = await Promise.allSettled([
-    consultarCadastro('/entidades-faturadoras', undefined, signal).then(pagina => pagina.itens.length > 0),
-    consultarCadastro('/unidades-executantes', undefined, signal).then(pagina => pagina.itens.some(item => item.cnes) || Boolean(pagina.proximoCursor)),
-    consultarCadastro('/operadoras', undefined, signal).then(pagina => pagina.itens.length > 0),
+  const consultas = await Promise.allSettled([
+    consultarCadastro(faturadoras, undefined, signal).then(pagina => pagina.itens.length > 0),
+    listarTodas(unidades, {}, signal).then(itens => itens.some(item => item.cnes)),
     consultarVinculos(signal).then(itens => itens.some(item => item.convenioAtivo && item.operadoraAtiva)),
-    consultarCadastro('/contratos', undefined, signal).then(pagina => pagina.itens.length > 0),
+    listarTodas(contratos, {}, signal).then(itens => versoesAtuais(itens.filter(item => !item.rascunho && item.estado !== 'futuro'))
+      .some(item => item.estado === 'vigente' && item.aptoParaFaturar)),
     consultarEdicoesTuss(signal).then(edicoes => edicoes.length > 0)
   ]);
-  return resultados.map(item => item.status === 'fulfilled' ? item.value : undefined);
+  return consultas.map(item => item.status === 'fulfilled' ? item.value : undefined);
 }
+
 function DetalheContrato({ alvo, fechar, atualizar }) {
   const carregar = useCallback(signal => consultarContrato(alvo.codigo, alvo.versao, signal), [alvo.codigo, alvo.versao]);
   const { dados, carregando, erro, recarregar } = useConsultaTiss(carregar);
   const [editar, setEditar] = useState(false);
-  return <Drawer titulo={alvo.codigo} contexto={alvo.versao ? 'Revisão histórica do contrato' : 'Contrato TISS'} fechar={fechar}>
+  const [mensagem, setMensagem] = useState('');
+  return <Drawer titulo={dados?.nome || 'Contrato TISS'} contexto={alvo.versao ? 'Histórico de revisões' : 'Configuração contratual'} fechar={fechar}>
     {carregando && <Estado titulo="Carregando o contrato" carregando />}
     {erro && <Estado titulo="Contrato indisponível" icone="exclamation-circle"
       acao={<button className="tiss-acao" onClick={recarregar}>Tentar novamente</button>}>
       {erroTiss(erro, 'Não foi possível consultar a configuração.')}
     </Estado>}
+    {mensagem && <Aviso tom="sucesso">{mensagem}</Aviso>}
     {dados && <>
       <dl className="tiss-fatos">
-        <div><dt>Revisão</dt><dd>{dados.versao} · {dados.ativo ? 'Ativa' : 'Inativa'}</dd></div>
-        <div><dt>Credenciamento</dt><dd>{dados.codigoPrestador}</dd></div>
+        <div><dt>Revisão</dt><dd>{dados.versao} · {estadoContrato[dados.estado]}</dd></div>
+        <div><dt>Código interno</dt><dd className="tiss-texto-quebrar">{dados.codigo}</dd></div>
+        <div><dt>Credenciamento</dt><dd>{dados.codigoPrestador ?? 'Pendente'}</dd></div>
         <div><dt>Vigência declarada</dt><dd>{dataBR(dados.vigenciaDeclarada.inicio)} a {dataBR(dados.vigenciaDeclarada.fim)}</dd></div>
         <div><dt>Alteração registrada em</dt><dd>{momentoBR(dados.criadoEm)}</dd></div>
-        <div><dt>Exportação</dt><dd>{dados.formatoRemessa.toUpperCase()} · {dados.comunicacao}</dd></div>
+        <div><dt>Exportação</dt><dd>{dados.formatoRemessa?.toUpperCase()} · {dados.comunicacao}</dd></div>
         <div><dt>Limite por lote</dt><dd>{dados.limiteOperacionalGuias} guias</dd></div>
         <div><dt>Edição TUSS</dt><dd>{dados.catalogoTussVersao ?? 'Não definida'}</dd></div>
       </dl>
+      {!dados.aptoParaFaturar && <Aviso>{dados.rascunho ? 'Complete a configuração e publique a revisão para permitir o faturamento.'
+        : dados.ativo === false ? 'Esta revisão está inativa.' : 'Confira o credenciamento e as tarifas vigentes antes de faturar.'}</Aviso>}
       {editar ? <FormularioContrato contrato={dados} cancelar={() => setEditar(false)}
-        salvo={() => { setEditar(false); recarregar(); atualizar(); }} /> : <>
-        {dados.regras && !alvo.versao && <button className="tiss-acao" onClick={() => setEditar(true)}><Icone nome="pencil" /> Criar revisão</button>}
+        salvo={resultado => {
+          setEditar(false); setMensagem(resultado.rascunho ? 'Rascunho salvo.' : 'Revisão publicada.'); recarregar(); atualizar();
+        }} /> : <>
+        {!alvo.versao && <button className="tiss-acao" onClick={() => setEditar(true)}>
+          <Icone nome="pencil" /> {dados.rascunho ? 'Editar rascunho' : 'Criar revisão'}</button>}
         <h3>Tarifas contratuais</h3>
         {dados.tarifas.length ? <ul className="tiss-lista-previa">
           {dados.tarifas.map(tarifa => <li key={tarifa.codigoTuss} className="tiss-linha-previa">
-            <span>TUSS {tarifa.codigoTuss}</span><strong>{valorBR(tarifa.valorCentavos)}</strong>
+            <span>{tarifa.termo ? tarifa.termo + ' · ' : ''}TUSS {tarifa.codigoTuss}</span><strong>{valorBR(tarifa.valorCentavos)}</strong>
           </li>)}</ul> : <p>Sem tarifas nesta revisão.</p>}
       </>}
     </>}
   </Drawer>;
 }
 
-function ListaCadastro({ caminho, alvo, setAlvo, clinica, aoAlterar }) {
-  const carregar = useCallback(signal => consultarCadastro(caminho, undefined, signal), [caminho]);
+function ListaCadastro({ caminho, alvo, setAlvo, clinica, aoAlterar, filtro, limparFiltro }) {
+  const operadoraId = filtro?.operadoraId;
+  const carregar = useCallback(signal => consultarCadastro(caminho, undefined, signal, operadoraId ? { operadoraId } : undefined),
+    [caminho, operadoraId]);
   const pagina = useConsultaTiss(carregar);
   const [extra, setExtra] = useState(null);
   const [buscando, setBuscando] = useState(false);
@@ -68,13 +82,15 @@ function ListaCadastro({ caminho, alvo, setAlvo, clinica, aoAlterar }) {
   const itens = [...(pagina.dados?.itens ?? []), ...(dadosExtras?.itens ?? [])];
   const cursor = dadosExtras ? dadosExtras.cursor : pagina.dados?.proximoCursor;
   const atualizar = () => { pagina.recarregar(); aoAlterar(); };
+  const eContrato = caminho === contratos;
+  const exibidos = eContrato ? versoesAtuais(itens) : itens;
 
   async function carregarMais() {
     if (!cursor || buscando) return;
     setBuscando(true);
     setErroMais('');
     try {
-      const resposta = await consultarCadastro(caminho, cursor);
+      const resposta = await consultarCadastro(caminho, cursor, undefined, operadoraId ? { operadoraId } : undefined);
       setExtra({ versao: pagina.versao, itens: [...(dadosExtras?.itens ?? []), ...resposta.itens], cursor: resposta.proximoCursor });
     } catch (falha) {
       setErroMais(erroTiss(falha, 'Não foi possível consultar mais registros.'));
@@ -85,12 +101,15 @@ function ListaCadastro({ caminho, alvo, setAlvo, clinica, aoAlterar }) {
 
   return <>
     {mensagem && <Aviso tom="sucesso">{mensagem}</Aviso>}
-    {!novo && caminho !== '/operadoras' && <button type="button" className="tiss-acao tiss-primaria mb-3"
+    {filtro && <div className="tiss-secao-topo">
+      <h3>{filtro.nome}</h3><button type="button" className="tiss-link" onClick={limparFiltro}>Ver todos os contratos</button>
+    </div>}
+    {!novo && <button type="button" className="tiss-acao tiss-primaria mb-3"
       onClick={() => { setNovo(true); setMensagem(''); }}>
-      <Icone nome="plus-lg" /> {caminho === '/contratos' ? 'Novo contrato' : caminho === '/entidades-faturadoras' ? 'Nova faturadora' : 'Nova unidade'}
+      <Icone nome="plus-lg" /> {eContrato ? 'Novo contrato' : caminho === faturadoras ? 'Nova faturadora' : 'Nova unidade'}
     </button>}
-    {novo && (caminho === '/contratos' ? <FormularioContrato cancelar={() => setNovo(false)}
-      salvo={() => { setNovo(false); setMensagem('Contrato registrado.'); atualizar(); }} />
+    {novo && (eContrato ? <FormularioContrato operadoraInicial={operadoraId} cancelar={() => setNovo(false)}
+      salvo={resultado => { setNovo(false); setMensagem(resultado.rascunho ? 'Rascunho salvo.' : 'Contrato registrado.'); atualizar(); }} />
       : <FormularioPrestador caminho={caminho} clinica={clinica} cancelar={() => setNovo(false)}
         salvo={() => { setNovo(false); setMensagem('Cadastro registrado.'); atualizar(); }} />)}
     {pagina.carregando && <Estado titulo="Carregando configurações" carregando />}
@@ -98,14 +117,20 @@ function ListaCadastro({ caminho, alvo, setAlvo, clinica, aoAlterar }) {
       acao={<button className="tiss-acao" onClick={pagina.recarregar}>Tentar novamente</button>}>
       {erroTiss(pagina.erro, 'Confira a conexão e tente novamente.')}
     </Estado>}
-    {!pagina.carregando && !pagina.erro && !itens.length && <Estado titulo="Nenhum cadastro neste grupo" />}
+    {!pagina.carregando && !pagina.erro && !itens.length && <Estado titulo={eContrato ? 'Nenhum contrato cadastrado' : 'Nenhum cadastro neste grupo'} />}
     <ul className="tiss-lista-registros">
-      {itens.map(item => <li key={item.id ?? item.registroAns}>
-        <div><strong>{item.nome ?? item.codigo}</strong>
-          <small>{item.versao ? `Revisão ${item.versao} · ${dataBR(item.vigenciaDeclarada.inicio)}`
-            : item.registroAns ? `ANS ${item.registroAns}` : item.cnes ? `${item.codigo} · CNES ${item.cnes}` : item.codigo}</small></div>
-        {item.versao && <div className="tiss-registro-acoes">
-          <button className="tiss-link" onClick={() => setAlvo({ codigo: item.codigo, versao: item.versao })}>Ver revisão {item.versao}</button>
+      {exibidos.map(item => <li key={item.id}>
+        <div><strong>{item.nome || (eContrato ? 'Contrato ' + item.codigo : item.codigo)}</strong>
+          <small>{eContrato ? estadoContrato[item.estado] + ' · ' + dataBR(item.vigenciaDeclarada.inicio)
+            : item.cnes ? 'CNES ' + item.cnes : ''}</small>
+          {eContrato && !item.aptoParaFaturar && <small>Faturamento pendente nesta revisão</small>}
+        </div>
+        {eContrato && <div className="tiss-registro-acoes">
+          <details>
+            <summary>Histórico</summary>
+            {itens.filter(revisao => revisao.codigo === item.codigo).map(revisao => <button key={revisao.id} type="button" className="tiss-link"
+              onClick={() => setAlvo({ codigo: item.codigo, versao: revisao.versao })}>Ver revisão {revisao.versao}</button>)}
+          </details>
           <button className="tiss-acao" onClick={() => setAlvo({ codigo: item.codigo })}>Abrir contrato</button>
         </div>}
       </li>)}
@@ -114,35 +139,42 @@ function ListaCadastro({ caminho, alvo, setAlvo, clinica, aoAlterar }) {
     {cursor && <div className="tiss-carregar"><button className="tiss-acao" onClick={carregarMais} disabled={buscando}>
       {buscando ? 'Carregando…' : 'Carregar mais cadastros'}
     </button></div>}
-    {alvo && <DetalheContrato key={`${alvo.codigo}-${alvo.versao ?? 'atual'}`} alvo={alvo} fechar={() => setAlvo(null)} atualizar={atualizar} />}
+    {alvo && <DetalheContrato key={alvo.codigo + '-' + (alvo.versao ?? 'atual')} alvo={alvo}
+      fechar={() => setAlvo(null)} atualizar={atualizar} />}
   </>;
 }
 
-export function ConfiguracoesTiss({ inicial, clinica, cadastroInicial = '/contratos' }) {
+export function ConfiguracoesTiss({ inicial, clinica, cadastroInicial = inicial ? contratos : faturadoras }) {
+  const etapasId = useId();
   const [caminho, setCaminho] = useState(cadastroInicial);
   const [alvo, setAlvo] = useState(inicial ? { codigo: inicial } : null);
+  const [filtro, setFiltro] = useState(null);
   const preparacao = useConsultaTiss(consultarPreparacao);
-  const primeiraFalta = preparacao.dados?.slice(0, cadastros.length).findIndex(valor => valor === false);
-  const selecionar = valor => { setCaminho(valor); setAlvo(null); };
+  const [temFaturadora, temUnidade, temConvenio, temContrato, temTuss] = preparacao.dados ?? [];
+  const etapas = [temFaturadora != null && temUnidade != null ? temFaturadora && temUnidade : undefined, temConvenio, temContrato];
+  const grupoAtivo = caminho === unidades ? faturadoras : caminho;
+  const selecionar = valor => { setCaminho(valor); setAlvo(null); setFiltro(null); };
+
   return <div className="tiss-superficie">
-    <header className="tiss-secao-topo">
-      <div><h2>Configurações TISS</h2><p>Cadastros da clínica, vigências e regras para emissão.</p></div>
-      <label className="tiss-campo">Cadastro<select value={caminho} onChange={evento => selecionar(evento.target.value)}>
-        {cadastros.map(([valor, rotulo]) => <option key={valor} value={valor}>{rotulo}</option>)}
-      </select></label>
-    </header>
+    <header className="tiss-secao-topo"><h2>Configurações TISS</h2></header>
     <nav aria-label="Preparação do faturamento" className="tiss-trilha-config">
-      {cadastros.map(([valor, rotulo], indice) => <button type="button" className="tiss-acao" key={valor}
-        aria-current={caminho === valor ? 'step' : undefined} onClick={() => selecionar(valor)}>
-        <Icone nome={preparacao.dados?.[indice] === true ? 'check-circle' : 'circle'} /> {rotulo}
+      {grupos.map(([valor, rotulo], indice) => <button type="button" className="tiss-acao" key={valor}
+        aria-label={rotulo} aria-describedby={etapasId + indice}
+        aria-current={grupoAtivo === valor ? 'step' : undefined} onClick={() => selecionar(valor)}>
+        <Icone nome={etapas[indice] === true ? 'check-circle' : 'circle'} />
+        <span>{rotulo}<small id={etapasId + indice}>{etapas[indice] === true ? 'Concluído'
+          : etapas[indice] === false ? 'Pendente' : preparacao.carregando ? 'Verificando' : 'Sem confirmação'}</small></span>
       </button>)}
     </nav>
-    {primeiraFalta >= 0 && caminho !== cadastros[primeiraFalta][0] && <Aviso>
-      Próxima etapa <button className="tiss-link" onClick={() => selecionar(cadastros[primeiraFalta][0])}>{cadastros[primeiraFalta][1]}</button>
-    </Aviso>}
-    {preparacao.dados?.at(-1) === false && <Aviso>Confira a publicação da tabela TUSS antes de cadastrar tarifas.</Aviso>}
-    {caminho === '/operadoras' ? <CatalogoOperadorasTiss /> : caminho === '/convenios/vinculos'
-      ? <VinculosOperadorasTiss aoAlterar={preparacao.recarregar} />
-      : <ListaCadastro key={caminho} caminho={caminho} alvo={alvo} setAlvo={setAlvo} clinica={clinica} aoAlterar={preparacao.recarregar} />}
+    {grupoAtivo === faturadoras && <div className="tiss-registro-acoes mb-3" aria-label="Cadastros da clínica">
+      <button className="tiss-acao" type="button" aria-pressed={caminho === faturadoras} onClick={() => selecionar(faturadoras)}>Faturadoras</button>
+      <button className="tiss-acao" type="button" aria-pressed={caminho === unidades} onClick={() => selecionar(unidades)}>Unidades executantes</button>
+    </div>}
+    {caminho === contratos && !temTuss && temTuss !== undefined && <Aviso>Confira a publicação da tabela TUSS para configurar tarifas.</Aviso>}
+    {caminho === convenios
+      ? <VinculosOperadorasTiss aoAlterar={preparacao.recarregar}
+        aoAbrirContratos={operadora => { selecionar(contratos); setFiltro(operadora); }} />
+      : <ListaCadastro key={caminho + (filtro?.operadoraId ?? '')} caminho={caminho} alvo={alvo} setAlvo={setAlvo} clinica={clinica}
+        aoAlterar={preparacao.recarregar} filtro={filtro} limparFiltro={() => setFiltro(null)} />}
   </div>;
 }

@@ -3,13 +3,21 @@ import { Link } from 'react-router-dom';
 import { Aviso, Drawer, Estado } from '../../tiss/PainelTiss';
 import { diaTiss } from '../../tiss/operacaoTiss';
 import { confirmarExecucao, consultarExecucaoClinica } from '../../tiss/tissApi';
-import { dataBR, erroTiss } from '../../tiss/selecaoTiss';
+import { codigoErro, dataBR, erroTiss } from '../../tiss/selecaoTiss';
 import { useConsultaTiss } from '../../tiss/useConsultaTiss';
+import { ErroAcao, ErroCampo } from '../../tiss/ErrosFormulario';
+import { useErrosFormulario } from '../../tiss/useErrosFormulario';
 import { getAppointments } from '../../clinic/services/appointmentService';
 import '../../tiss/FaturamentoTiss.css';
 
 const horaCompleta = hora => hora.length === 5 ? `${hora}:00` : hora;
 const itemVazio = { codigoTuss: '', horaInicial: '', horaFinal: '' };
+const camposDaExecucao = {
+  EXECUCAO_DATA_FUTURA: 'dataRealizacao',
+  EXECUCAO_DATA_APOS_ASSINATURA: 'dataRealizacao',
+  EXECUCAO_AGENDAMENTO_INCOMPATIVEL: 'agendamentoId',
+  EXECUCAO_AGENDAMENTO_JA_VINCULADO: 'agendamentoId'
+};
 
 export function ConfirmarProcedimentos({ pacienteId, evolucao, agendamentoInicial, dataInicial, fechar }) {
   const [data, setData] = useState(dataInicial || diaTiss(new Date(evolucao.signingRecord.completedAt)));
@@ -18,6 +26,7 @@ export function ConfirmarProcedimentos({ pacienteId, evolucao, agendamentoInicia
   const [itens, setItens] = useState([itemVazio]);
   const [ocupado, setOcupado] = useState(false);
   const [erro, setErro] = useState('');
+  const validacao = useErrosFormulario();
   const [confirmacao, setConfirmacao] = useState(null);
   const carregar = useCallback(signal => consultarExecucaoClinica(pacienteId, evolucao._id, signal), [pacienteId, evolucao._id]);
   const carregarAgenda = useCallback(signal => getAppointments(data, signal), [data]);
@@ -33,9 +42,10 @@ export function ConfirmarProcedimentos({ pacienteId, evolucao, agendamentoInicia
 
   async function enviar(evento) {
     evento.preventDefault();
-    if (ocupado) return;
+    if (ocupado || (agendamentoId && !agendado)) return;
     setOcupado(true);
     setErro('');
+    validacao.limpar();
     try {
       const resultado = await confirmarExecucao(pacienteId, evolucao._id, {
         modalidade, dataRealizacao: data, ...(agendado && { agendamentoId: agendado._id }),
@@ -47,7 +57,10 @@ export function ConfirmarProcedimentos({ pacienteId, evolucao, agendamentoInicia
       });
       setConfirmacao(resultado);
     } catch (falha) {
-      setErro(erroTiss(falha, 'A confirmação não pôde ser registrada. A evolução assinada está salva.'));
+      const mensagem = erroTiss(falha, 'Confira os procedimentos e tente confirmar novamente. A evolução assinada está salva.');
+      const campo = camposDaExecucao[codigoErro(falha)];
+      if (campo) validacao.definirCampos({ [campo]: mensagem });
+      setErro(mensagem);
     } finally {
       setOcupado(false);
     }
@@ -65,16 +78,19 @@ export function ConfirmarProcedimentos({ pacienteId, evolucao, agendamentoInicia
       </li>)}</ul>
       {registro.modalidade === 'convenio' && <Link to="/dashboard/faturamento-tiss" className="tiss-link">Abrir Faturamento TISS</Link>}
     </>}
-    {!registro && !existente.carregando && !existente.erro && <form onSubmit={enviar}>
-      {erro && <Aviso tom="erro">{erro}</Aviso>}
+    {!registro && !existente.carregando && !existente.erro && <form {...validacao.formProps} onSubmit={enviar} aria-busy={ocupado}>
       <fieldset className="tiss-grade-form border-0 p-0 mb-3" disabled={ocupado}>
-        <label className="tiss-campo">Data de realização<input type="date" value={data} required
+        <label className="tiss-campo">Data de realização<input aria-label="Data de realização" type="date" value={data} required
           max={diaTiss(new Date(evolucao.signingRecord.completedAt))}
-          onChange={e => { setData(e.target.value); setAgendamentoId(''); }} /></label>
+          {...validacao.campo('dataRealizacao')}
+          onChange={e => { setData(e.target.value); setAgendamentoId(''); validacao.limparCampo('agendamentoId'); }} />
+          <ErroCampo validacao={validacao} campo="dataRealizacao" />
+        </label>
         <label className="tiss-campo">Modalidade<select value={modalidade} onChange={e => setModalidadeEscolhida(e.target.value)}>
           <option value="particular">Particular</option><option value="convenio">Convênio</option>
         </select></label>
-        <label className="tiss-campo">Agendamento<select value={agenda.carregando ? '' : agendamentoId}
+        <label className="tiss-campo">Agendamento<select aria-label="Agendamento" value={agenda.carregando ? '' : agendamentoId}
+          {...validacao.campo('agendamentoId')}
           onChange={e => {
             setAgendamentoId(e.target.value);
             setModalidadeEscolhida(null);
@@ -84,14 +100,19 @@ export function ConfirmarProcedimentos({ pacienteId, evolucao, agendamentoInicia
             {new Date(item.appointmentDate).toLocaleTimeString('pt-BR', { timeZone: 'America/Recife', hour: '2-digit', minute: '2-digit' })}
             {item.convenio ? ` · TUSS ${item.convenio.codigoTuss}` : ''}
           </option>)}
-        </select></label>
+        </select><ErroCampo validacao={validacao} campo="agendamentoId" /></label>
       </fieldset>
       {agenda.erro && <Aviso>A consulta da agenda falhou. Você pode confirmar a execução sem vinculá-la.</Aviso>}
       {agendamentoId && !agendado && !agenda.carregando && <Aviso>O agendamento informado está indisponível.
-        <button type="button" className="tiss-link ms-2" onClick={() => setAgendamentoId('')}>Remover vínculo</button>
+        <button type="button" className="tiss-link ms-2" onClick={() => {
+          setAgendamentoId(''); validacao.limparCampo('agendamentoId');
+        }}>Remover vínculo</button>
       </Aviso>}
       {agendado?.convenio && !itens[0].codigoTuss && <button type="button" className="tiss-acao mb-2"
-        onClick={() => setItens(atual => [{ ...atual[0], codigoTuss: agendado.convenio.codigoTuss }, ...atual.slice(1)])}>
+        onClick={() => {
+          validacao.limparCampo('codigoTuss-0');
+          setItens(atual => [{ ...atual[0], codigoTuss: agendado.convenio.codigoTuss }, ...atual.slice(1)]);
+        }}>
         Usar procedimento da agenda
       </button>}
       <fieldset className="tiss-regras" disabled={ocupado}>
@@ -102,16 +123,24 @@ export function ConfirmarProcedimentos({ pacienteId, evolucao, agendamentoInicia
             ['horaInicial', 'Hora inicial', { type: 'time', required: Boolean(item.horaFinal) }],
             ['horaFinal', 'Hora final', { type: 'time', min: item.horaInicial, required: Boolean(item.horaInicial) }]
           ].map(([chave, rotulo, atributos]) => <label className="tiss-campo" key={chave}>{rotulo}
-            <input {...atributos} value={item[chave]} onChange={e => {
-              const valor = e.target.value;
-              setItens(atual => atual.map((linha, posicao) => posicao === indice ? { ...linha, [chave]: valor } : linha));
-            }} />
+            <input {...atributos} aria-label={rotulo} value={item[chave]}
+              {...validacao.campo(`${chave}-${indice}`, chave === 'codigoTuss' ? 'Informe os oito dígitos do código TUSS.' : undefined)}
+              onChange={e => {
+                const valor = e.target.value;
+                setItens(atual => atual.map((linha, posicao) => posicao === indice ? { ...linha, [chave]: valor } : linha));
+              }} />
+            <ErroCampo validacao={validacao} campo={`${chave}-${indice}`} />
           </label>)}
         </div>)}
         <button type="button" className="tiss-acao" disabled={itens.length >= 100} onClick={() => setItens(atual => [...atual, itemVazio])}>Adicionar procedimento</button>
-        {itens.length > 1 && <button type="button" className="tiss-acao ms-2" onClick={() => setItens(atual => atual.slice(0, -1))}>Remover último</button>}
+        {itens.length > 1 && <button type="button" className="tiss-acao ms-2" onClick={() => {
+          for (const chave of Object.keys(itemVazio)) validacao.limparCampo(`${chave}-${itens.length - 1}`);
+          setItens(atual => atual.slice(0, -1));
+        }}>Remover último</button>}
       </fieldset>
       <div className="tiss-form-acoes">
+        <ErroAcao mensagem={erro || validacao.resumo || (agendamentoId && !agendado && !agenda.carregando
+          ? 'Selecione um agendamento disponível ou remova o vínculo para confirmar a realização.' : '')} />
         <button type="button" className="tiss-acao" onClick={fechar} disabled={ocupado}>Cancelar</button>
         <button className="tiss-acao tiss-primaria" disabled={ocupado || (agendamentoId && !agendado)}>{ocupado ? 'Confirmando…' : 'Confirmar realização'}</button>
       </div>

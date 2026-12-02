@@ -149,7 +149,8 @@ test('MongoDB descartável impõe unicidade por clínica e preserva cadastros le
   const contrato = {
     codigo: 'SIM-C', operadoraId: String(operadora._id), entidadeFaturadoraId: um.dados.id,
     unidadeExecutanteId: String(unidade._id), codigoPrestador: 'SIM-01', comunicacao: '04.03.00',
-    formatoRemessa: 'xml', limiteGuias: 50, ativo: true, tarifas: [], catalogoTussVersao: termoTuss.versao,
+    formatoRemessa: 'xml', limiteGuias: 50, ativo: true,
+    tarifas: [{ codigoTuss: termoTuss.codigo, valorCentavos: 1250 }], catalogoTussVersao: termoTuss.versao,
     regras: { autorizacao: 'sempre', agruparPorCompetencia: false, separarSeriados: false },
     vigencia: { inicio: '2026-11-01', fim: null }, requestId: '00000000-0000-4000-8000-000000000002'
   };

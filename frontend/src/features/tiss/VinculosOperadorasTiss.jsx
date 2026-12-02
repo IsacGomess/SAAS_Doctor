@@ -1,20 +1,20 @@
 import { useCallback, useState } from 'react';
 import { Aviso, Estado, Icone } from './PainelTiss';
-import { criarCadastro, criarConvenioClinica, consultarConveniosClinica, consultarOperadoras, consultarVinculos } from './tissApi';
+import { criarCadastro, consultarConveniosClinica, consultarOperadoras, consultarVinculos } from './tissApi';
 import { useGravacaoTiss } from './operacaoTiss';
 import { useConsultaTiss } from './useConsultaTiss';
 import { erroTiss } from './selecaoTiss';
 
-function BuscaOperadoras({ consulta, mudar }) {
+function BuscaOperadoras({ consulta, mudar, ocupado = false }) {
   const [termo, setTermo] = useState(consulta);
   return <form className="d-flex flex-wrap gap-2 align-items-end mb-3" onSubmit={evento => {
     evento.preventDefault();
     mudar(termo.trim());
   }}>
     <label className="tiss-campo flex-grow-1">Buscar por nome ou registro ANS
-      <input type="search" value={termo} maxLength={80} onChange={evento => setTermo(evento.target.value)} />
+      <input type="search" value={termo} maxLength={80} disabled={ocupado} onChange={evento => setTermo(evento.target.value)} />
     </label>
-    <button className="tiss-acao"><Icone nome="search" /> Buscar operadoras</button>
+    <button className="tiss-acao" disabled={ocupado}><Icone nome="search" /> Buscar operadoras</button>
   </form>;
 }
 
@@ -25,15 +25,16 @@ function useCatalogoAns() {
   const [erroMais, setErroMais] = useState('');
   const carregar = useCallback(signal => consultarOperadoras(termo, undefined, signal), [termo]);
   const pagina = useConsultaTiss(carregar);
-  const outras = extra?.termo === termo ? extra : null;
+  const outras = extra?.termo === termo && extra?.versao === pagina.versao ? extra : null;
   const itens = [...(pagina.dados?.itens ?? []), ...(outras?.itens ?? [])];
   const cursor = outras ? outras.cursor : pagina.dados?.proximoCursor;
   async function carregarMais() {
+    if (!cursor || buscando) return;
     setBuscando(true);
     setErroMais('');
     try {
       const resposta = await consultarOperadoras(termo, cursor);
-      setExtra({ termo, cursor: resposta.proximoCursor, itens: [...(outras?.itens ?? []), ...resposta.itens] });
+      setExtra({ termo, versao: pagina.versao, cursor: resposta.proximoCursor, itens: [...(outras?.itens ?? []), ...resposta.itens] });
     } catch (falha) {
       setErroMais(erroTiss(falha, 'Não foi possível consultar mais operadoras.'));
     } finally {
@@ -58,7 +59,7 @@ function EstadoCatalogo({ catalogo }) {
     </Estado>}
     {catalogo.dados && !catalogo.itens.length && <Aviso>{catalogo.termo
       ? 'Nenhuma operadora ativa corresponde à busca.'
-      : 'Nenhuma operadora ANS publicada. Aguarde a preparação do catálogo pelo backend de desenvolvimento.'}</Aviso>}
+      : 'Nenhuma operadora ANS publicada. Solicite a verificação do catálogo neste ambiente.'}</Aviso>}
   </>;
 }
 
@@ -70,101 +71,79 @@ function MaisOperadoras({ catalogo }) {
   </>;
 }
 
-export function CatalogoOperadorasTiss() {
-  const catalogo = useCatalogoAns();
-  return <>
-    <BuscaOperadoras consulta={catalogo.termo} mudar={catalogo.buscar} />
-    <EstadoCatalogo catalogo={catalogo} />
-    <ul className="tiss-lista-registros">{catalogo.itens.map(item => <li key={item.id}>
-      <div><strong>{item.nome}</strong><small>ANS {item.registroAns}</small></div>
-    </li>)}</ul>
-    <MaisOperadoras catalogo={catalogo} />
-  </>;
-}
-
-export function VinculosOperadorasTiss({ aoAlterar }) {
+export function VinculosOperadorasTiss({ aoAlterar, aoAbrirContratos }) {
   const vinculos = useConsultaTiss(consultarVinculos);
   const convenios = useConsultaTiss(consultarConveniosClinica);
   const catalogo = useCatalogoAns();
   const [convenio, setConvenio] = useState('');
   const [operadora, setOperadora] = useState('');
-  const [novo, setNovo] = useState(false);
-  const [criando, setCriando] = useState(false);
-  const [erroConvenio, setErroConvenio] = useState('');
   const [mensagem, setMensagem] = useState('');
   const { gravar, ocupado, erro } = useGravacaoTiss();
+  const vinculoSelecionado = vinculos.dados?.find(item => item.operadoraId === operadora);
   const disponiveis = (convenios.dados ?? []).filter(item =>
     item.ativo !== false && !vinculos.dados?.some(vinculo => vinculo.convenioId === item._id));
 
-  async function criar(evento) {
-    evento.preventDefault();
-    if (criando) return;
-    const nome = String(new FormData(evento.currentTarget).get('nome')).trim();
-    setCriando(true);
-    setErroConvenio('');
-    try {
-      const cadastrado = await criarConvenioClinica(nome);
-      setConvenio(cadastrado._id);
-      setNovo(false);
-      convenios.recarregar();
-    } catch (falha) {
-      convenios.recarregar();
-      setErroConvenio(erroTiss(falha, 'Não foi possível criar o convênio da clínica.'));
-    } finally {
-      setCriando(false);
-    }
-  }
-
   async function vincular(evento) {
     evento.preventDefault();
-    if (await gravar({ convenioId: convenio, operadoraId: operadora }, entrada => criarCadastro('/convenios/vinculos', entrada))) {
+    if (!operadora || vinculoSelecionado) return;
+    const entrada = { operadoraId: operadora, ...(convenio && { convenioId: convenio }) };
+    if (await gravar(entrada, dados => criarCadastro('/convenios/vinculos', dados))) {
       setConvenio('');
       setOperadora('');
       setMensagem('Operadora vinculada.');
       vinculos.recarregar();
-      aoAlterar();
+      convenios.recarregar();
+      aoAlterar?.();
     }
   }
 
   return <div>
     {mensagem && <Aviso tom="sucesso">{mensagem}</Aviso>}
-    {(vinculos.erro || convenios.erro) && <Aviso tom="erro">
-      {erroTiss(vinculos.erro ?? convenios.erro, 'Convênios da clínica indisponíveis.')}
-      <button className="tiss-link ms-2" onClick={() => { vinculos.recarregar(); convenios.recarregar(); }}>Tentar novamente</button>
+    {vinculos.carregando && <Estado titulo="Consultando convênios da clínica" carregando />}
+    {vinculos.erro && <Aviso tom="erro">
+      {erroTiss(vinculos.erro, 'Convênios da clínica indisponíveis.')}
+      <button className="tiss-link ms-2" onClick={vinculos.recarregar}>Tentar novamente</button>
     </Aviso>}
-    <ul className="tiss-lista-registros mb-3">{vinculos.dados?.map(item => <li key={item.id}>
-      <div><strong>{item.convenioNome}</strong>
-        <small>{item.operadoraNome} · ANS {item.registroAns}</small></div>
-      {(!item.convenioAtivo || !item.operadoraAtiva) && <span className="tiss-situacao tiss-bloqueio">Inativo</span>}
-    </li>)}</ul>
-    {vinculos.dados?.length === 0 && <Aviso>Vincule um convênio da clínica à operadora oficial antes do primeiro contrato.</Aviso>}
-    {novo ? <form onSubmit={criar} className="tiss-editar-contrato">
-      {erroConvenio && <Aviso tom="erro">{erroConvenio}</Aviso>}
-      <label className="tiss-campo">Nome do convênio<input name="nome" maxLength={100} required disabled={criando} /></label>
-      <div className="tiss-form-acoes">
-        <button type="button" className="tiss-acao" onClick={() => setNovo(false)} disabled={criando}>Cancelar</button>
-        <button className="tiss-acao tiss-primaria" disabled={criando}>{criando ? 'Salvando…' : 'Salvar convênio'}</button>
-      </div>
-    </form> : <button className="tiss-acao mb-3" type="button" onClick={() => { setNovo(true); setErroConvenio(''); }}>
-      <Icone nome="plus-lg" /> Novo convênio
-    </button>}
-    <BuscaOperadoras consulta={catalogo.termo} mudar={valor => { setOperadora(''); catalogo.buscar(valor); }} />
+    <ul className="tiss-lista-registros mb-3">{vinculos.dados?.map(item => {
+      const nome = item.convenioNome ?? item.operadoraNome ?? 'Convênio indisponível';
+      const registro = item.registroAns ? `ANS ${item.registroAns}` : 'Operadora indisponível';
+      const identificacao = item.operadoraNome && item.operadoraNome !== nome ? `${item.operadoraNome} · ${registro}` : registro;
+      return <li key={item.id}>
+        <div><strong>{nome}</strong><small>{identificacao}</small></div>
+        <div className="tiss-registro-acoes">
+          {(!item.convenioAtivo || !item.operadoraAtiva) && <span className="tiss-situacao tiss-bloqueio">Inativo</span>}
+          {aoAbrirContratos && <button type="button" className="tiss-acao" aria-label={`Ver contratos de ${nome}`}
+            onClick={() => aoAbrirContratos({ operadoraId: item.operadoraId, nome })}>
+            Ver contratos
+          </button>}
+        </div>
+      </li>;
+    })}</ul>
+    {vinculos.dados?.length === 0 && <Aviso>Pesquise e vincule uma operadora da ANS para cadastrar o primeiro contrato.</Aviso>}
+    <BuscaOperadoras consulta={catalogo.termo} ocupado={ocupado} mudar={valor => {
+      setOperadora(''); setConvenio(''); setMensagem(''); catalogo.buscar(valor);
+    }} />
     <EstadoCatalogo catalogo={catalogo} />
-    {erro && <Aviso tom="erro">{erro}</Aviso>}
     <form onSubmit={vincular}>
-      <fieldset className="tiss-grade-form border-0 p-0" disabled={ocupado || convenios.carregando || vinculos.carregando}>
-        <label className="tiss-campo">Convênio da clínica<select required value={convenio} onChange={evento => setConvenio(evento.target.value)}>
-          <option value="">{disponiveis.length ? 'Selecione' : 'Cadastre um convênio ativo'}</option>
-          {disponiveis.map(item => <option key={item._id} value={item._id}>{item.nome}</option>)}
-        </select></label>
-        <label className="tiss-campo">Operadora ANS<select required value={operadora} onChange={evento => setOperadora(evento.target.value)}>
-          <option value="">Selecione no catálogo</option>
-          {catalogo.itens.map(item => <option key={item.id} value={item.id}>{item.nome} · ANS {item.registroAns}</option>)}
-        </select></label>
-      </fieldset>
+      <label className="tiss-campo">Operadora ANS<select required value={operadora} disabled={ocupado || !catalogo.itens.length}
+        onChange={evento => { setOperadora(evento.target.value); setConvenio(''); setMensagem(''); }}>
+        <option value="">Selecione no catálogo</option>
+        {catalogo.itens.map(item => <option key={item.id} value={item.id}>{item.nome} · ANS {item.registroAns}</option>)}
+      </select></label>
       <MaisOperadoras catalogo={catalogo} />
+      {vinculoSelecionado && <Aviso>Operadora já vinculada a {vinculoSelecionado.convenioNome ?? 'um convênio desta clínica'}.</Aviso>}
+      {operadora && !vinculoSelecionado && disponiveis.length > 0 && <details className="mt-3">
+        <summary>Usar convênio com outro nome já cadastrado</summary>
+        <label className="tiss-campo mt-2">Convênio da clínica
+          <select value={convenio} disabled={ocupado} onChange={evento => setConvenio(evento.target.value)}>
+            <option value="">Usar o nome da operadora</option>
+            {disponiveis.map(item => <option key={item._id} value={item._id}>{item.nome}</option>)}
+          </select>
+        </label>
+      </details>}
+      {erro && <Aviso tom="erro">{erro}</Aviso>}
       <div className="tiss-form-acoes">
-        <button className="tiss-acao tiss-primaria" disabled={ocupado || !convenio || !operadora || Boolean(vinculos.erro)}>
+        <button className="tiss-acao tiss-primaria" disabled={ocupado || !operadora || Boolean(vinculoSelecionado) || vinculos.carregando || Boolean(vinculos.erro)}>
           {ocupado ? 'Vinculando…' : 'Vincular operadora'}
         </button>
       </div>

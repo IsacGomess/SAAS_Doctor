@@ -11,7 +11,8 @@ const mongoose = require('mongoose');
 const createTissRoutes = require('../src/modules/tiss/tiss.routes.js');
 const { encaminharExecucaoPlanejada } = require('../src/modules/tiss/tiss.encaminhamento.js');
 const { AutorizacaoTiss } = require('../src/modules/tiss/tiss.autorizacao.model.js');
-const { GuardaEmissaoTiss } = require('../src/modules/tiss/tiss.emissao.model.js');
+const { GuardaEmissaoTiss, EmissaoTiss } = require('../src/modules/tiss/tiss.emissao.model.js');
+const { resolverCoberturaVigente } = require('../src/modules/tiss/tiss.config.service.js');
 const {
   ConcessaoTiss, ConvenioOperadora, OperadoraTiss, EntidadeFaturadoraTiss, UnidadeExecutanteTiss,
   ContratoTissVersao, CoberturaPacienteTiss, CatalogoTussTiss, TermoTussTiss
@@ -114,7 +115,8 @@ function request(app, url, { method = 'GET', headers = session(), body } = {}) {
 }
 
 function query(value) {
-  return { select() { return this; }, sort() { return this; }, limit() { return this; }, read() { return this; }, lean: async () => value };
+  return { select() { return this; }, sort() { return this; }, limit() { return this; }, read() { return this; },
+    session() { return this; }, schemaLevelProjections() { return this; }, lean: async () => value };
 }
 
 function setup(t, {
@@ -137,7 +139,7 @@ function setup(t, {
   const operator = { _id: OPERADORA, registroAns: '001234', nome: 'Operadora Sintética' };
   const catalog = t.mock.method(OperadoraTiss, 'find', () => query([operator]));
   t.mock.method(OperadoraTiss, 'listIndexes', async () => indicesCatalogo ?? [{ key: { registroAns: 1 }, unique: true }]);
-  t.mock.method(OperadoraTiss, 'findOne', filter => query(filter._id === OPERADORA && filter.ativa ? operator : null));
+  t.mock.method(OperadoraTiss, 'findOne', filter => query(filter._id === OPERADORA && filter.ativa !== false ? operator : null));
   const convenio = t.mock.method(Convenio, 'findOne', filter =>
     query(filter.clinicaId === CLINICA_A && filter._id === CONVENIO_A && filter.ativo ? { _id: CONVENIO_A } : null));
   let liberarLeituras;
@@ -322,6 +324,25 @@ test('vínculo persiste autoria uma vez sob repetição concorrente e rejeita in
   assert.equal(Object.hasOwn(first.body.data, 'criadoPor'), false);
 });
 
+test('POST de vínculo aceita somente a operadora e reaproveita o convênio no escopo autenticado', { timeout: 4000 }, async t => {
+  const { convenio, links, create } = setup(t);
+  links.push(
+    { _id: VINCULO, clinicaId: CLINICA_A, convenioId: CONVENIO_A, operadoraId: OPERADORA },
+    { _id: CONVENIO_B, clinicaId: CLINICA_B, convenioId: CONVENIO_B, operadoraId: OPERADORA }
+  );
+  const encontrarVinculos = t.mock.method(ConvenioOperadora, 'find', filtro =>
+    query(links.filter(item => item.clinicaId === filtro.clinicaId && item.operadoraId === filtro.operadoraId)));
+  convenio.mock.mockImplementation(filtro => query(filtro.clinicaId === CLINICA_A &&
+    filtro._id.$in.includes(CONVENIO_A) ? { _id: CONVENIO_A } : null));
+
+  const response = await post(makeApp(), { operadoraId: OPERADORA, requestId: REQUEST_ID });
+  assert.equal(response.status, 200);
+  assert.equal(response.body.data.convenioId, CONVENIO_A);
+  assert.deepEqual(encontrarVinculos.mock.calls[0].arguments[0], { clinicaId: CLINICA_A, operadoraId: OPERADORA });
+  assert.deepEqual(convenio.mock.calls[0].arguments[0], { clinicaId: CLINICA_A, _id: { $in: [CONVENIO_A] }, ativo: true });
+  assert.equal(create.mock.callCount(), 0);
+});
+
 test('escrita falha fechada quando um índice exigido é parcial', { timeout: 4000 }, async t => {
   const { create } = setup(t, { indices: [
     { key: { clinicaId: 1, convenioId: 1 }, unique: true, partialFilterExpression: { ativo: true } },
@@ -383,6 +404,7 @@ function persistenciaConfiguracao(t, model, docs = [], defaults = {}) {
       select(campos) { selecao = campos; return this; },
       schemaLevelProjections() { return this; },
       read() { return this; },
+      session() { return this; },
       sort(campos) {
         resultado.sort((a, b) => {
           for (const [campo, sentido] of Object.entries(campos)) {
@@ -428,6 +450,7 @@ function prepararConfiguracao(t, options) {
   setup(t, options);
   const vinculos = [{ clinicaId: CLINICA_A, convenioId: CONVENIO_A, operadoraId: OPERADORA }];
   t.mock.method(ConvenioOperadora, 'find', filtro => query(vinculos.filter(doc => atende(doc, filtro))));
+  ConvenioOperadora.findOne.mock.mockImplementation(filtro => query(vinculos.find(doc => atende(doc, filtro))));
   Convenio.findOne.mock.mockImplementation(filtro => query(
     atende({ clinicaId: CLINICA_A, _id: CONVENIO_A, ativo: true }, filtro) ? { _id: CONVENIO_A } : null
   ));
@@ -436,6 +459,14 @@ function prepararConfiguracao(t, options) {
     return sessao;
   });
   t.mock.method(GuardaEmissaoTiss, 'updateOne', async () => ({ matchedCount: 1 }));
+  const faturamentos = [];
+  t.mock.method(EmissaoTiss, 'exists', filtro => query(faturamentos.find(doc =>
+    doc.clinicaId === filtro.clinicaId && doc.lotes.some(lote => {
+      const recorte = filtro.lotes.$elemMatch;
+      return lote.codigoContrato === recorte.codigoContrato &&
+        (!recorte.competencias || lote.competencias.some(valor => valor >= recorte.competencias.$gte));
+    }))));
+  const manuais = persistenciaConfiguracao(t, AutorizacaoTiss);
   const entidades = persistenciaConfiguracao(t, EntidadeFaturadoraTiss, [
     { clinicaId: CLINICA_A, _id: FATURADORA, codigo: 'FAT-01', nome: 'Faturadora de teste' },
     { clinicaId: CLINICA_B, _id: FATURADORA_EXTERNA, codigo: 'FAT-02', nome: 'Faturadora externa' }
@@ -454,7 +485,7 @@ function prepararConfiguracao(t, options) {
   ]);
   const paciente = t.mock.method(Patient, 'findOne', filtro =>
     query(filtro.clinicaId === CLINICA_A && filtro._id === PACIENTE ? { _id: PACIENTE } : null));
-  return { entidades, contratos, coberturas, paciente, catalogos, termos, vinculos };
+  return { entidades, contratos, coberturas, paciente, catalogos, termos, vinculos, faturamentos, manuais };
 }
 
 function gravar(app, url, body, headers = { ...session(), origin: ORIGIN }) {
@@ -467,7 +498,7 @@ const entidade = {
 const dadosContrato = {
   operadoraId: OPERADORA, entidadeFaturadoraId: FATURADORA, unidadeExecutanteId: UNIDADE, codigoPrestador: 'SIM-001',
   vigencia: { inicio: '2026-11-01', fim: '2027-04-01' }, comunicacao: '04.03.00', formatoRemessa: 'zip', limiteGuias: 60,
-  regras: { autorizacao: 'por_procedimento', agruparPorCompetencia: true, separarSeriados: false, prazoEnvioDias: 30 },
+  regras: { autorizacao: 'por_procedimento', agruparPorCompetencia: true, separarSeriados: false, prazoEnvioDias: 30, permitirValorZero: true },
   catalogoTussVersao: EDICAO_TUSS, tarifas: [{ codigoTuss: CODIGO_TUSS, valorCentavos: 0, exigeAutorizacao: true }],
   requestId: solicitacao(20)
 };
@@ -518,8 +549,8 @@ test('contrato exige referências da clínica e preços vinculados a uma ediçã
   vinculos[0].convenioId = CONVENIO_B;
   assert.equal((await gravar(app, CONTRATOS, contrato)).body.code, 'TISS_OPERADORA_SEM_VINCULO');
   vinculos[0].convenioId = CONVENIO_A;
-  assert.equal((await gravar(app, CONTRATOS, { ...contrato, catalogoTussVersao: '202610', tarifas: [] })).body.code, 'TISS_CATALOGO_NAO_ENCONTRADO');
-  assert.equal((await gravar(app, CONTRATOS, { ...contrato, catalogoTussVersao: undefined })).body.code, 'TISS_CATALOGO_NECESSARIO');
+  assert.equal((await gravar(app, CONTRATOS, { ...contrato, tarifas: [] })).body.code, 'TISS_TARIFAS_NECESSARIAS');
+  assert.equal((await gravar(app, CONTRATOS, { ...contrato, catalogoTussVersao: '202610' })).body.code, 'TISS_CATALOGO_NAO_ENCONTRADO');
   const tarifa = contrato.tarifas[0];
   assert.equal((await gravar(app, CONTRATOS, { ...contrato, tarifas: [tarifa, tarifa] })).body.code, 'TISS_TARIFAS_INVALIDAS');
   assert.equal((await gravar(app, CONTRATOS, { ...contrato, tarifas: [{ ...tarifa, exigeAutorizacao: undefined }] })).body.code, 'TISS_TARIFAS_INVALIDAS');
@@ -529,10 +560,12 @@ test('contrato exige referências da clínica e preços vinculados a uma ediçã
   assert.equal((await gravar(app, CONTRATOS, contrato)).status, 503);
   OperadoraTiss.listIndexes.mock.mockImplementation(async () => [{ key: { registroAns: 1 }, unique: true }]);
   assert.equal(contratos.length, 0);
-  const criada = await gravar(app, CONTRATOS, contrato);
+  const semEdicao = { ...contrato, catalogoTussVersao: undefined };
+  const criada = await gravar(app, CONTRATOS, semEdicao);
   assert.equal(criada.status, 201);
+  assert.equal(criada.body.data.catalogoTussVersao, EDICAO_TUSS);
   assert.equal(criada.body.data.limiteOperacionalGuias, 50);
-  assert.equal((await gravar(app, CONTRATOS, contrato)).status, 200);
+  assert.equal((await gravar(app, CONTRATOS, semEdicao)).status, 200);
   const url = CONTRATOS + '/SIM-C/tarifas/' + CODIGO_TUSS;
   assert.deepEqual((await request(app, url + '?data=2026-12-31')).body.data, {
     contrato: 'SIM-C', contratoVersao: 1, codigoTuss: CODIGO_TUSS, catalogoTussVersao: EDICAO_TUSS,
@@ -554,8 +587,6 @@ test('contrato mantém vigência declarada, correção de mesmo início, histór
   assert.equal((await gravar(app, revisoes, revisao)).status, 200);
   assert.equal((await gravar(app, revisoes, { ...revisao, requestId: solicitacao(22) })).status, 409);
   const corrigida = { ...revisao, expectedRevision: 2, requestId: solicitacao(23), limiteGuias: 20 };
-  const foraDeOrdem = { ...corrigida, vigencia: { inicio: '2026-11-30' } };
-  assert.equal((await gravar(app, revisoes, foraDeOrdem)).body.code, 'TISS_VIGENCIA_REVISAO');
   const corrida = await Promise.all([
     gravar(app, revisoes, corrigida),
     gravar(app, revisoes, { ...corrigida, requestId: solicitacao(24) })
@@ -574,6 +605,85 @@ test('contrato mantém vigência declarada, correção de mesmo início, histór
   assert.equal((await request(app, chave + '?data=2026-12-31')).status, 404);
   assert.equal((await request(app, chave + '?data=2026-12-01&versao=1')).status, 400);
   assert.deepEqual((await request(app, CONTRATOS)).body.data.itens.map(item => item.versao), [1, 2, 3]);
+});
+
+test('rascunho separado, correção retroativa sem movimento e bloqueio na competência consolidada', { timeout: 4000 }, async t => {
+  const { contratos, faturamentos } = prepararConfiguracao(t);
+  const app = makeApp();
+  const entrada = { ...dadosContrato, nome: 'Fisioterapia ambulatorial', codigo: 'SIM-C' };
+  const chave = CONTRATOS + '/SIM-C';
+  const revisoes = chave + '/revisoes';
+  const futura = { inicio: '2026-12-02', fim: null };
+  const draft = await gravar(app, CONTRATOS, { ...entrada, rascunho: true, entidadeFaturadoraId: undefined,
+    codigoPrestador: undefined, vigencia: futura, tarifas: [] });
+  assert.equal(draft.status, 201);
+  assert.equal(draft.body.data.estado, 'rascunho');
+  assert.equal((await request(app, chave + '/tarifas/' + CODIGO_TUSS + '?data=2026-12-02')).status, 404);
+  delete entrada.codigo;
+  const publicada = await gravar(app, revisoes, { ...entrada, expectedRevision: 1, vigencia: futura, requestId: solicitacao(301) });
+  assert.equal(publicada.status, 201);
+  faturamentos.push({ clinicaId: CLINICA_B, lotes: [{ codigoContrato: 'SIM-C', competencias: ['2026-12'] }] });
+  const corrigida = await gravar(app, revisoes, { ...entrada, expectedRevision: 2,
+    vigencia: { inicio: '2026-12-01' }, requestId: solicitacao(302) });
+  assert.equal(corrigida.status, 201);
+  for (const data of ['2026-12-01', '2026-12-02']) {
+    assert.equal((await request(app, chave + '?data=' + data)).body.data.versao, 3);
+  }
+  assert.equal((await request(app, chave + '?versao=2')).body.data.vigenciaEfetiva, null);
+  assert.equal(contratos[1].vigencia.inicio, '2026-12-02');
+  faturamentos.push({ clinicaId: CLINICA_A, lotes: [{ codigoContrato: 'SIM-C', competencias: ['2026-12'] }] });
+  const motivo = await gravar(app, revisoes, { ...entrada, expectedRevision: 3, vigencia: futura, requestId: solicitacao(303) });
+  assert.equal(motivo.body.code, 'TISS_VIGENCIA_FATURADA');
+  assert.equal(contratos.length, 3);
+});
+
+test('carteira e cobertura são gravadas sem contrato e só habilitam planejamento com contrato elegível', { timeout: 4000 }, async t => {
+  const { coberturas, vinculos } = prepararConfiguracao(t);
+  const app = makeApp();
+  const entrada = { convenioId: CONVENIO_A, carteira: '000123', vigencia: { inicio: '2026-10-01' }, requestId: solicitacao(304) };
+  assert.equal((await gravar(app, COBERTURAS, { ...entrada, convenioId: CONVENIO_B })).status, 404);
+  const criada = await gravar(app, COBERTURAS, entrada);
+  assert.equal(criada.status, 201);
+  assert.equal(criada.body.data.codigo, entrada.requestId);
+  assert.equal(criada.body.data.codigoContrato, null);
+  assert.deepEqual(criada.body.data.vigenciaDeclarada, { inicio: entrada.vigencia.inicio, fim: null });
+  const elegiveis = '/api/tiss/convenios/' + CONVENIO_A + '/contratos?data=2026-11-01';
+  assert.deepEqual((await request(app, elegiveis)).body.data, []);
+  await assert.rejects(resolverCoberturaVigente(CLINICA_A, PACIENTE, criada.body.data.codigo, '2026-11-01'), { code: 'TISS_CONTRATO_PENDENTE' });
+  assert.equal((await gravar(app, CONTRATOS, { codigo: 'SIM-C', nome: 'Fisioterapia ambulatorial', ...dadosContrato })).status, 201);
+  assert.deepEqual((await request(app, elegiveis)).body.data, [{ codigo: 'SIM-C', nome: 'Fisioterapia ambulatorial' }]);
+  const planejamento = await resolverCoberturaVigente(CLINICA_A, PACIENTE, criada.body.data.codigo, '2026-11-01');
+  assert.equal(planejamento.contrato.codigo, 'SIM-C');
+  assert.equal(planejamento.contrato.operadoraId, OPERADORA);
+  const associada = await gravar(app, COBERTURAS, { ...entrada, vigencia: { inicio: '2026-11-01' }, requestId: solicitacao(305) });
+  assert.equal(associada.body.data.codigoContrato, 'SIM-C');
+  assert.equal(coberturas.length, 2);
+  assert.deepEqual((await request(app, elegiveis.replace('2026-11-01', '2027-01-02'))).body.data, []);
+  vinculos[0].clinicaId = CLINICA_B;
+  await assert.rejects(resolverCoberturaVigente(CLINICA_A, PACIENTE, criada.body.data.codigo, '2026-11-01'), { code: 'TISS_CONTRATO_PENDENTE' });
+});
+
+test('vigência não confunde uma realização futura com outra sessão já faturada', { timeout: 4000 }, async t => {
+  prepararConfiguracao(t);
+  const app = makeApp();
+  const contrato = { ...dadosContrato, codigo: 'SIM-C' };
+  assert.equal((await gravar(app, CONTRATOS, contrato)).status, 201);
+  const eventos = [
+    { tipo: 'realizacao', sessaoId: 'A', dataRealizacao: '2026-11-15' },
+    { tipo: 'faturamento', sessaoId: 'A' },
+    { tipo: 'realizacao', sessaoId: 'B', dataRealizacao: '2026-12-10' }
+  ];
+  AutorizacaoTiss.find.mock.mockImplementation(filtro => {
+    assert.equal(filtro.clinicaId, CLINICA_A);
+    assert.equal(filtro.codigoContrato, contrato.codigo);
+    return query([{ eventos }]);
+  });
+  const path = CONTRATOS + '/SIM-C/revisoes';
+  const revisao = { ...dadosContrato, vigencia: { inicio: '2026-12-01' }, expectedRevision: 1, requestId: solicitacao(306) };
+  assert.equal((await gravar(app, path, revisao)).status, 201);
+  eventos.push({ tipo: 'faturamento', sessaoId: 'B' });
+  const bloqueio = await gravar(app, path, { ...revisao, expectedRevision: 2, requestId: solicitacao(307) });
+  assert.equal(bloqueio.body.code, 'TISS_VIGENCIA_FATURADA');
 });
 
 test('coberturas coexistem e a revisão preserva carteira, clínica e histórico', { timeout: 4000 }, async t => {

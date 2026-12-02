@@ -19,7 +19,7 @@ const operadorasQuery = z.strictObject({
   limite: z.string().regex(/^(?:[1-9]|[1-4]\d|50)$/).transform(Number).optional()
 });
 const vinculoBody = z.strictObject({
-  convenioId: objectId,
+  convenioId: objectId.optional(),
   operadoraId: objectId,
   requestId
 });

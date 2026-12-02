@@ -9,6 +9,7 @@ const { OperadoraTiss } = require('./tiss.models.js');
 const { consultarCodigosTuss, resolverCoberturaVigente, consultarTarifa } = require('./tiss.config.service.js');
 const { consultarExecucao, identificarOrigensAtivas, revalidarAssinatura } = require('./tiss.assistencial.service.js');
 const { ErroTiss, verificarIndicesUnicos } = require('./tiss.service.js');
+const { gravarComGuarda } = require('./tiss.emissao.guarda.js');
 
 const papeisProfissionais = ['medico', 'enfermeiro', 'fisioterapeuta', 'nutricionista', 'esteticista', 'dentista', 'nutrologo'];
 const calendario = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Recife', year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -70,8 +71,10 @@ function pedido({ clinicaId, usuarioId, origemRegistro }, tipo, recurso, entrada
   };
 }
 
-function registroPor(filtro, campos = camposInternos) {
-  return AutorizacaoTiss.findOne(filtro).select(campos).read('primary').lean();
+function registroPor(filtro, campos = camposInternos, sessaoMongo) {
+  const consulta = AutorizacaoTiss.findOne(filtro).select(campos).read('primary');
+  if (sessaoMongo) consulta.session(sessaoMongo);
+  return consulta.lean();
 }
 
 function conferirRepeticao(auditoria, ato) {
@@ -305,7 +308,7 @@ async function criarAutorizacao(contexto, entrada) {
     resolverCoberturaVigente(clinicaId, pacienteId, codigoCobertura, vigencia.inicio),
     exigirSolicitante(clinicaId, solicitanteId)
   ]);
-  if (cobertura.codigoContrato !== codigoContrato) {
+  if (contrato.codigo !== codigoContrato) {
     throw new ErroTiss(422, 'TISS_AUTORIZACAO_CONTRATO_DIVERGENTE', 'O contrato deve corresponder à cobertura selecionada.');
   }
   const { operadoraId, codigoPrestador, catalogoTussVersao } = contrato;
@@ -333,8 +336,8 @@ async function confirmarRealizacao(doc, { codigoTuss, dataRealizacao }, estado) 
   if (dataRealizacao > hoje() || !dentroDaVigencia(doc.vigencia, dataRealizacao)) {
     throw new ErroTiss(422, 'TISS_SESSAO_FORA_DA_VIGENCIA', 'A sessão deve ter ocorrido dentro da vigência da autorização.');
   }
-  const { cobertura, contrato } = await resolverCoberturaVigente(doc.clinicaId, doc.pacienteId, doc.codigoCobertura, dataRealizacao);
-  if (cobertura.codigoContrato !== doc.codigoContrato || String(contrato.operadoraId) !== String(doc.operadoraId) || contrato.codigoPrestador !== doc.codigoPrestador) {
+  const { cobertura, contrato } = await resolverCoberturaVigente(doc.clinicaId, doc.pacienteId, doc.codigoCobertura, dataRealizacao, doc.codigoContrato);
+  if (String(contrato.operadoraId) !== String(doc.operadoraId) || contrato.codigoPrestador !== doc.codigoPrestador) {
     throw new ErroTiss(422, 'TISS_AUTORIZACAO_CONTRATO_DIVERGENTE', 'O credenciamento da sessão deve corresponder ao da autorização.');
   }
   await exigirCodigos(contrato.catalogoTussVersao, dataRealizacao, [codigoTuss]);
@@ -374,19 +377,19 @@ function referenciaDuplicada() {
   return new ErroTiss(409, 'TISS_REFERENCIA_DUPLICADA', 'Esta referência já foi registrada na clínica.');
 }
 
-async function registrarSessao(contexto, id, tipo, entrada, {
-  operacao = tipo, prefixos = prefixosReferencia[tipo] ?? [], preparar = prepararEvento
+async function gravarSessao(contexto, id, tipo, entrada, {
+  operacao = tipo, prefixos = prefixosReferencia[tipo] ?? [], preparar = prepararEvento, sessaoMongo
 } = {}) {
   await verificarIndicesUnicos(AutorizacaoTiss);
   const { ato, clinicaId } = pedido(contexto, operacao, id, entrada);
   const escopo = { clinicaId, _id: id };
   const chaves = [ato.chave, ...prefixos.map(prefixo => prefixo + entrada.referencia)];
-  const buscarRepeticao = async () => repetirEvento(await registroPor({ clinicaId, chavesUnicas: ato.chave }), ato);
+  const buscarRepeticao = async () => repetirEvento(await registroPor({ clinicaId, chavesUnicas: ato.chave }, undefined, sessaoMongo), ato);
 
   for (let tentativa = 0; tentativa < 3; tentativa += 1) {
     const repetido = await buscarRepeticao();
     if (repetido) return repetido;
-    const doc = exigirAutorizacao(await registroPor(escopo));
+    const doc = exigirAutorizacao(await registroPor(escopo, undefined, sessaoMongo));
     if (doc.dispensada && tipo === 'realizacao') {
       throw new ErroTiss(422, 'TISS_DISPENSA_IMUTAVEL', 'A realização dispensada vem da execução clínica confirmada.');
     }
@@ -400,11 +403,12 @@ async function registrarSessao(contexto, id, tipo, entrada, {
       const resultado = await AutorizacaoTiss.updateOne(
         { ...escopo, revisao: doc.revisao, chavesUnicas: { $nin: chaves } },
         { $inc: { revisao: 1 }, $push: { eventos: evento, chavesUnicas: { $each: chaves } } },
-        { runValidators: true }
+        { runValidators: true, ...(sessaoMongo && { session: sessaoMongo }) }
       );
       if (resultado.modifiedCount === 1) return { criado: true, dados: dadosEvento(evento) };
     } catch (error) {
       if (error.code !== 11000) throw error;
+      if (sessaoMongo) throw referenciaDuplicada();
       const duplicado = await buscarRepeticao();
       if (duplicado) return duplicado;
       throw referenciaDuplicada();
@@ -413,6 +417,12 @@ async function registrarSessao(contexto, id, tipo, entrada, {
   const repetido = await buscarRepeticao();
   if (repetido) return repetido;
   throw new ErroTiss(409, 'TISS_AUTORIZACAO_CONCORRENTE', 'A autorização mudou durante a gravação. Atualize a consulta e tente novamente.');
+}
+
+function registrarSessao(contexto, id, tipo, entrada, opcoes) {
+  if (tipo !== 'faturamento') return gravarSessao(contexto, id, tipo, entrada, opcoes);
+  return gravarComGuarda(contexto.clinicaId, sessaoMongo =>
+    gravarSessao(contexto, id, tipo, entrada, { ...opcoes, sessaoMongo }));
 }
 
 function origemDaSessao(execucao, item) {

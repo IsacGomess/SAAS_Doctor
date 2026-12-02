@@ -5,8 +5,8 @@ class ConvenioService {
         return await Convenio.create(convenioData);
     }
 
-    async findById(convenioId) {
-        return await Convenio.findById(convenioId);
+    async findById(convenioId, clinicaId) {
+        return await Convenio.findOne({ _id: convenioId, clinicaId });
     }
 
     async getConveniosByClinica(clinicaId, onlyActive = true) {
@@ -21,19 +21,15 @@ class ConvenioService {
         return await Convenio.find({ clinicaId }).sort({ nome: 1 });
     }
 
-    async insertMany(conveniosData) {
-        return await Convenio.insertMany(conveniosData);
-    }
-
     async findByNomeAndClinica(nome, clinicaId) {
         return await Convenio.findOne({ nome, clinicaId });
     }
 
-    async updateStatus(convenioId, novoStatus) {
-        return await Convenio.findByIdAndUpdate(
-            convenioId, 
-            { ativo: novoStatus }, 
-            { new: true }
+    async updateStatus(convenioId, clinicaId, novoStatus) {
+        return await Convenio.findOneAndUpdate(
+            { _id: convenioId, clinicaId },
+            { ativo: novoStatus },
+            { returnDocument: 'after' }
         );
     }
 }

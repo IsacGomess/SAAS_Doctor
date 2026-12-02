@@ -27,6 +27,7 @@ const capacidades = ['tiss.read', 'tiss.billing.manage', 'tiss.billing.export', 
 const token = '1800000000000.' + 'a'.repeat(64) + '.' + 'b'.repeat(64);
 const contrato = {
   id: id(5), codigo: lista[0].codigoContrato, versao: 1, ativo: true, operadoraId: id(3),
+  nome: 'Reabilitação ambulatorial sintética', estado: 'vigente', aptoParaFaturar: true,
   criadoEm: '2026-11-29T12:00:00.000Z', codigoPrestador: 'TESTE', comunicacao: '04.03.00', formatoRemessa: 'xml',
   limiteGuias: 50, limiteOperacionalGuias: 50, vigenciaDeclarada: { inicio: '2026-01-01', fim: null },
   catalogoTussVersao: '202609', tarifas: [{ codigoTuss: '00123456', valorCentavos: 1800 }],
@@ -101,6 +102,11 @@ api.defaults.adapter = async config => {
     const xml = url.endsWith('/000000000001/arquivo');
     return devolver(new Blob([xml ? arquivoXml : 'PK fixture da interface ZIP'], { type: xml ? 'application/xml' : 'application/zip' }));
   }
+  if (url === '/api/tiss/entidades-faturadoras') return ok({ itens: [{ id: id(6), nome: 'Faturadora sintética' }], proximoCursor: null });
+  if (url === '/api/tiss/unidades-executantes') return ok({ itens: [{ id: id(7), nome: 'Unidade sintética', cnes: '1234567' }], proximoCursor: null });
+  if (url === '/api/tiss/convenios/vinculos') return ok({ itens: [{ operadoraId: id(3), convenioAtivo: true, operadoraAtiva: true,
+    convenioNome: lista[0].operadoraNome, operadoraNome: lista[0].operadoraNome, registroAns: '001234' }], proximoCursor: null });
+  if (url === '/api/tiss/tuss/22') return ok(['202609']);
   if (url === '/api/tiss/contratos') return ok({ itens: [contrato], proximoCursor: null });
   if (url.startsWith('/api/tiss/contratos/')) return ok(contrato);
   return falha(404, 'TISS_ROTA_TESTE', 'Rota indisponível na fixture.');
@@ -220,7 +226,11 @@ async function executar() {
   await aguardar(() => dialogo()?.innerText.includes('21/11/2026 · TUSS 00123456'), 'A prévia não mostrou as sessões da guia.');
   casos.push('Pendência impeditiva e correção em massa');
   await clicar('Confirmar fechamento');
-  await clicar('Tentar fechamento novamente');
+  const repetir = await aguardar(() => botao('Tentar fechamento novamente'), 'Botão de repetição ausente.');
+  const alertaAcoes = repetir.closest('footer')?.querySelector('[role="alert"]');
+  afirmar(visivel(alertaAcoes) && alertaAcoes.getBoundingClientRect().bottom <= repetir.getBoundingClientRect().top,
+    'O erro de fechamento precisa estar visível acima do botão de repetição.');
+  repetir.click();
   await aguardar(() => textoVisivel('Lotes arquivados'), 'O fechamento não foi confirmado.');
   afirmar(simulacao.fechamento[0].requestId === simulacao.fechamento[1].requestId, 'A repetição mudou a chave idempotente.');
   await clicar('Baixar XML');
@@ -233,6 +243,9 @@ async function executar() {
   await clicar('Retornos e glosas');
   await aguardar(() => textoVisivel('Retornos e glosas indisponíveis'), 'A aba sem backend não mostrou a limitação.');
   await clicar('Configurações');
+  const contratos = await aguardar(() => [...document.querySelectorAll('nav[aria-label="Preparação do faturamento"] button')]
+    .find(el => el.textContent.trim().startsWith('Contratos e tarifas')), 'Grupo Contratos e tarifas ausente.');
+  contratos.click();
   await clicar('Abrir contrato');
   await aguardar(() => textoVisivel('Tarifas contratuais'), 'O detalhe de configuração não abriu.');
   await aguardar(dialogo, 'Drawer de contrato indisponível.');

@@ -3,6 +3,8 @@ import api from '../../../services/api';
 import { Aviso, Estado } from '../../tiss/PainelTiss';
 import { useConsultaTiss } from '../../tiss/useConsultaTiss';
 import { erroTiss } from '../../tiss/selecaoTiss';
+import { ErroAcao, ErroCampo } from '../../tiss/ErrosFormulario';
+import { camposDaFalha, useErrosFormulario } from '../../tiss/useErrosFormulario';
 
 const diasDaSemana = ['Domingo', 'Segunda-feira', 'Terça-feira', 'Quarta-feira', 'Quinta-feira', 'Sexta-feira', 'Sábado'];
 const conselhos = ['CRESS', 'COREN', 'CRF', 'CREFONO', 'CREFITO', 'CRM', 'CRN', 'CRO',
@@ -10,15 +12,19 @@ const conselhos = ['CRESS', 'COREN', 'CRF', 'CREFONO', 'CREFITO', 'CRM', 'CRN', 
 const ufs = ['AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MT', 'MS', 'MG', 'PA',
   'PB', 'PR', 'PE', 'PI', 'RJ', 'RN', 'RS', 'RO', 'RR', 'SC', 'SP', 'SE', 'TO'];
 
-function HorariosTrabalho({ faixas, mudar }) {
+function HorariosTrabalho({ faixas, mudar, validacao }) {
   function atualizar(indice, campo, valor) {
+    if (campo === 'inicio') validacao.limparCampo(`faixa-${indice}-fim`);
     mudar(faixas.map((faixa, atual) => atual === indice ? { ...faixa, [campo]: valor } : faixa));
   }
 
-  return <fieldset className="border rounded p-3 mt-3">
+  return <fieldset className="border rounded p-3 mt-3" {...validacao.campo('horariosTrabalho')}>
     <legend className="float-none w-auto mb-0 px-1 fs-6 fw-semibold">Horários de trabalho</legend>
     <label className="tiss-check mb-2">
-      <input type="checkbox" checked={faixas !== null} onChange={evento => mudar(evento.target.checked ? [] : null)} />
+      <input type="checkbox" checked={faixas !== null} onChange={evento => {
+        validacao.limpar();
+        mudar(evento.target.checked ? [] : null);
+      }} />
       Configurar horários de trabalho
     </label>
     <p className="small text-muted mb-2">{faixas === null
@@ -30,27 +36,40 @@ function HorariosTrabalho({ faixas, mudar }) {
         {diasDaSemana.map((dia, numero) => <option key={dia} value={numero}>{dia}</option>)}
       </select></label>
       <label className="tiss-campo">Início<input aria-label={`Início da faixa ${indice + 1}`} type="time" required
-        value={faixa.inicio} onChange={evento => atualizar(indice, 'inicio', evento.target.value)} /></label>
+        value={faixa.inicio} onChange={evento => atualizar(indice, 'inicio', evento.target.value)}
+        {...validacao.campo(`faixa-${indice}-inicio`)} />
+        <ErroCampo validacao={validacao} campo={`faixa-${indice}-inicio`} />
+      </label>
       <label className="tiss-campo">Fim<input aria-label={`Fim da faixa ${indice + 1}`} type="time" required
-        value={faixa.fim} onChange={evento => atualizar(indice, 'fim', evento.target.value)} /></label>
+        value={faixa.fim} onChange={evento => atualizar(indice, 'fim', evento.target.value)}
+        {...validacao.campo(`faixa-${indice}-fim`)} />
+        <ErroCampo validacao={validacao} campo={`faixa-${indice}-fim`} />
+      </label>
       <button type="button" className="tiss-acao" aria-label={`Remover faixa ${indice + 1}`}
-        onClick={() => mudar(faixas.filter((_, atual) => atual !== indice))}>Remover</button>
+        onClick={() => { validacao.limpar(); mudar(faixas.filter((_, atual) => atual !== indice)); }}>Remover</button>
     </div>)}
     {faixas && <button type="button" className="tiss-acao" onClick={() => mudar([...faixas, { diaSemana: 1, inicio: '', fim: '' }])}>
       Adicionar faixa
     </button>}
+    <ErroCampo validacao={validacao} campo="horariosTrabalho" />
   </fieldset>;
 }
 
 function FormCredencial({ inicial, caminho, salvo, cancelar }) {
   const [ocupado, setOcupado] = useState(false);
   const [erro, setErro] = useState('');
+  const validacao = useErrosFormulario();
   const [faixas, mudarFaixas] = useState(inicial.horariosTrabalho ?? null);
   const registroInicial = inicial.numeroRegistroProfissional || inicial.registroProf || '';
   const registroDivergente = Boolean(registroInicial && registroInicial !== inicial.registroProf);
   async function enviar(evento) {
     evento.preventDefault();
     if (ocupado) return;
+    setErro('');
+    const faixasInvalidas = Object.fromEntries((faixas ?? []).flatMap(({ inicio, fim }, indice) =>
+      fim <= inicio ? [[`faixa-${indice}-fim`, 'O fim deve ser posterior ao início.']] : []));
+    validacao.definirCampos(faixasInvalidas);
+    if (Object.keys(faixasInvalidas).length) return;
     const campos = new FormData(evento.currentTarget);
     const credenciais = {};
     for (const [nome, valor] of campos) {
@@ -61,42 +80,49 @@ function FormCredencial({ inicial, caminho, salvo, cancelar }) {
       }
     }
     setOcupado(true);
-    setErro('');
     try {
       const resposta = await api.patch(caminho, { ...credenciais, horariosTrabalho: faixas });
       salvo(resposta.data.user ?? resposta.data.membro);
     } catch (falha) {
-      const detalhes = Object.values(falha.response?.data?.errors ?? {}).flat().filter(item => typeof item === 'string');
-      setErro(detalhes[0] || erroTiss(falha, 'Não foi possível salvar os dados profissionais.'));
+      const campos = ['conselhoProfissional', 'conselhoUf', 'registroProf', 'cboTiss', 'horariosTrabalho'];
+      validacao.definirCampos(camposDaFalha(falha, Object.fromEntries(campos.map(nome => [nome, nome]))));
+      setErro(erroTiss(falha, 'Não foi possível salvar as credenciais. Confira os dados e tente novamente.'));
     } finally {
       setOcupado(false);
     }
   }
 
-  return <form onSubmit={enviar}>
-    {erro && <Aviso tom="erro">{erro}</Aviso>}
+  return <form {...validacao.formProps} onSubmit={enviar} aria-busy={ocupado}>
     <fieldset disabled={ocupado} className="border-0 p-0">
       <div className="tiss-grade-form">
-        <label className="tiss-campo">Conselho profissional<select name="conselhoProfissional" defaultValue={inicial.conselhoProfissional ?? ''}>
+        <label className="tiss-campo">Conselho profissional<select name="conselhoProfissional" aria-label="Conselho profissional" defaultValue={inicial.conselhoProfissional ?? ''}
+          {...validacao.campo('conselhoProfissional')}>
           <option value="">Selecione</option>
           {inicial.conselhoProfissional && !conselhos.includes(inicial.conselhoProfissional) &&
             <option>{inicial.conselhoProfissional}</option>}
           {conselhos.map(item => <option key={item}>{item}</option>)}
-        </select></label>
-        <label className="tiss-campo">UF do conselho<select name="conselhoUf" defaultValue={inicial.conselhoUf ?? ''}>
+        </select><ErroCampo validacao={validacao} campo="conselhoProfissional" /></label>
+        <label className="tiss-campo">UF do conselho<select name="conselhoUf" aria-label="UF do conselho" defaultValue={inicial.conselhoUf ?? ''}
+          {...validacao.campo('conselhoUf')}>
           <option value="">Selecione</option>
           {inicial.conselhoUf && !ufs.includes(inicial.conselhoUf) && <option>{inicial.conselhoUf}</option>}
           {ufs.map(uf => <option key={uf}>{uf}</option>)}
-        </select></label>
-        <label className="tiss-campo">Número do registro<input name="registroProf" maxLength={40} defaultValue={registroInicial} /></label>
-        <label className="tiss-campo">CBO<input name="cboTiss" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} defaultValue={inicial.cboTiss ?? ''} /></label>
+        </select><ErroCampo validacao={validacao} campo="conselhoUf" /></label>
+        <label className="tiss-campo">Número do registro<input name="registroProf" aria-label="Número do registro" maxLength={40} defaultValue={registroInicial}
+          {...validacao.campo('registroProf')} /><ErroCampo validacao={validacao} campo="registroProf" /></label>
+        <label className="tiss-campo">CBO<input name="cboTiss" aria-label="CBO" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} defaultValue={inicial.cboTiss ?? ''}
+          {...validacao.campo('cboTiss', 'Informe os seis dígitos do CBO.')} /><ErroCampo validacao={validacao} campo="cboTiss" /></label>
         {registroDivergente && <p className="tiss-campo-largo small text-muted mb-0">
           Ao salvar, o número exibido será usado no perfil e nas próximas guias.
         </p>}
       </div>
-      <HorariosTrabalho faixas={faixas} mudar={mudarFaixas} />
+      <HorariosTrabalho faixas={faixas} validacao={validacao} mudar={novas => {
+        validacao.limparCampo('horariosTrabalho');
+        mudarFaixas(novas);
+      }} />
     </fieldset>
     <div className="tiss-form-acoes">
+      <ErroAcao mensagem={erro || validacao.resumo} />
       {cancelar && <button type="button" className="tiss-acao" disabled={ocupado} onClick={cancelar}>Cancelar</button>}
       <button className="tiss-acao tiss-primaria" disabled={ocupado}>{ocupado ? 'Salvando…' : 'Salvar credenciais'}</button>
     </div>

@@ -380,9 +380,11 @@ test('revisões de configuração só dispensam a transação em standalone conf
 test('registro manual de cobrança cede à reserva de emissão já confirmada', async t => {
   const { autorizacao } = preparar(t);
   autorizacao.emissoes = [{ sessaoId: id(11), emissaoId: id(50), numeroGuia: '00000000000000000001' }];
+  persistenciaEmissao(t, autorizacao);
   t.mock.method(AutorizacaoTiss, 'listIndexes', async () => AutorizacaoTiss.schema.indexes().map(([key, spec]) => ({ key, ...spec })));
   AutorizacaoTiss.findOne.mock.mockImplementation(filtro => consulta(() => filtro.chavesUnicas ? null : autorizacao));
   await assert.rejects(registrarSessao(contexto, id(7), 'faturamento', {
     sessaoId: id(11), referencia: 'sim:externo', requestId: pedido(8)
   }), { code: 'TISS_SESSAO_EMITIDA' });
+  assert.equal(GuardaEmissaoTiss.updateOne.mock.callCount(), 1);
 });

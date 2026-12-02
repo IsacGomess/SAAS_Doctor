@@ -10,19 +10,26 @@ import { PlanejamentoConvenio } from '../../tiss/PlanejamentoConvenio';
 import { useCapacidadesTiss } from '../../tiss/operacaoTiss';
 import { capacidadesTiss, profissionaisDaAgenda } from '../../tiss/tissApi';
 import { useConsultaTiss } from '../../tiss/useConsultaTiss';
+import { ErroAcao, ErroCampo } from '../../tiss/ErrosFormulario';
+import { camposDaFalha, useErrosFormulario } from '../../tiss/useErrosFormulario';
 
 const DEFAULT_CLINIC_AREA = 'Geral';
 const planoVazio = { codigoCobertura: '', codigoTuss: '', autorizacaoId: '', solicitanteId: '' };
 const fusoHorario = 'America/Recife';
 const diaDaAgenda = new Intl.DateTimeFormat('en-CA', { timeZone: fusoHorario, year: 'numeric', month: '2-digit', day: '2-digit' });
 const horaDaAgenda = new Intl.DateTimeFormat('pt-BR', { timeZone: fusoHorario, hour: '2-digit', minute: '2-digit' });
+const camposAgenda = {
+  patientId: 'patientId', profissionalId: 'profissionalId', appointmentDate: 'appointmentDate', notes: 'notes',
+  'convenio.codigoCobertura': 'codigoCobertura', 'convenio.codigoTuss': 'codigoTuss',
+  'convenio.autorizacaoId': 'autorizacaoId', 'convenio.solicitanteId': 'solicitanteId'
+};
 
 function useDisponibilidade(data, profissionalId) {
   const buscar = useCallback(signal => getAppointmentAvailability(data, profissionalId, signal), [data, profissionalId]);
   return useConsultaTiss(buscar, Boolean(data && profissionalId));
 }
 
-function CampoHorario({ id, consulta, valor, mudar, atual, bloqueado }) {
+function CampoHorario({ id, consulta, valor, mudar, atual, bloqueado, validacao }) {
   if (consulta.carregando) return <p className="small text-muted mb-0" role="status">Consultando horários…</p>;
   if (consulta.erro) return <div className="alert alert-danger py-2 mb-0" role="alert">
     {consulta.erro.response?.data?.error || 'Não foi possível consultar os horários.'}{' '}
@@ -30,22 +37,25 @@ function CampoHorario({ id, consulta, valor, mudar, atual, bloqueado }) {
   </div>;
   if (consulta.dados?.configurado) {
     const horarios = consulta.dados.horarios;
+    const horarioOfertado = atual?.appointmentDate === valor || horarios.some(item => item.appointmentDate === valor);
     return <>
       <label htmlFor={id} className="form-label text-muted small fw-bold">Horário disponível</label>
-      <select id={id} className="form-select schedule-input" value={valor} onChange={evento => mudar(evento.target.value)}
-        required disabled={bloqueado || (!atual && !horarios.length)}>
+      <select id={id} className="form-select schedule-input" value={horarioOfertado ? valor : ''} onChange={evento => mudar(evento.target.value)}
+        required disabled={bloqueado || (!atual && !horarios.length)} {...validacao.campo('appointmentDate')}>
         <option value="">Selecione um horário</option>
         {atual && <option value={atual.appointmentDate}>{atual.hora} (horário atual)</option>}
         {horarios.filter(item => item.appointmentDate !== atual?.appointmentDate).map(item =>
           <option key={item.appointmentDate} value={item.appointmentDate}>{item.hora}</option>)}
       </select>
+      <ErroCampo validacao={validacao} campo="appointmentDate" />
       {!horarios.length && <small className="text-muted d-block mt-1">Não há novos horários disponíveis neste dia.</small>}
     </>;
   }
   return <>
     <label htmlFor={id} className="form-label text-muted small fw-bold">Horário da Consulta</label>
     <input id={id} type="time" className="form-control schedule-input" value={valor}
-      onChange={evento => mudar(evento.target.value)} required disabled={bloqueado} />
+      onChange={evento => mudar(evento.target.value)} required disabled={bloqueado} {...validacao.campo('appointmentDate')} />
+    <ErroCampo validacao={validacao} campo="appointmentDate" />
   </>;
 }
 
@@ -60,8 +70,10 @@ const RescheduleAppointmentDialog = ({ appointment, consultarProfissional, onClo
   const [horarioSelecionado, selecionarHorario] = useState(instanteOriginal);
   const disponibilidade = useDisponibilidade(date, consultarProfissional && appointment.profissionalId);
   const configurado = disponibilidade.dados?.configurado;
+  const semHorarios = Boolean(configurado && date !== diaOriginal && !disponibilidade.dados.horarios.length);
   const [saving, setSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const validacao = useErrosFormulario();
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -76,7 +88,7 @@ const RescheduleAppointmentDialog = ({ appointment, consultarProfissional, onClo
 
   const handleSubmit = async (event) => {
     event.preventDefault();
-    if (saving || disponibilidade.carregando || disponibilidade.erro) return;
+    if (saving || disponibilidade.carregando || disponibilidade.erro || semHorarios) return;
     const novaData = configurado
       ? horarioSelecionado
       : (date === diaOriginal && time === originalTime ? instanteOriginal : `${date}T${time}:00`);
@@ -88,16 +100,19 @@ const RescheduleAppointmentDialog = ({ appointment, consultarProfissional, onClo
 
     setSaving(true);
     setErrorMessage('');
+    validacao.limpar();
 
     try {
       await rescheduleAppointment(appointment._id, novaData);
     } catch (error) {
       const apiMessage = error?.response?.data?.error || error?.response?.data?.message;
       setErrorMessage(apiMessage || 'Não foi possível remarcar o agendamento. Tente novamente.');
+      const campos = camposDaFalha(error, { 'body.appointmentDate': 'appointmentDate' });
       if (error?.response?.status === 409 && configurado) {
-        selecionarHorario('');
+        campos.appointmentDate ??= 'Confira se o horário segue disponível e tente novamente.';
         disponibilidade.recarregar();
       }
+      validacao.definirCampos(campos);
       setSaving(false);
       return;
     }
@@ -119,7 +134,7 @@ const RescheduleAppointmentDialog = ({ appointment, consultarProfissional, onClo
       <h5 id="reschedule-appointment-title" className="fw-bold mb-4" style={{ color: 'var(--schedule-brand)' }}>
         Remarcar agendamento
       </h5>
-      <form onSubmit={handleSubmit}>
+      <form {...validacao.formProps} onSubmit={handleSubmit} aria-busy={saving}>
         <fieldset className="row g-3" disabled={saving}>
           <div className="col-sm-6">
             <label htmlFor="reschedule-date" className="form-label text-muted small fw-bold">Data da Consulta</label>
@@ -131,25 +146,28 @@ const RescheduleAppointmentDialog = ({ appointment, consultarProfissional, onClo
               onChange={(e) => {
                 setDate(e.target.value);
                 selecionarHorario(e.target.value === diaOriginal ? instanteOriginal : '');
+                validacao.limparCampo('appointmentDate');
               }}
               required
+              {...validacao.campo('data')}
             />
+            <ErroCampo validacao={validacao} campo="data" />
           </div>
           <div className="col-sm-6">
-            <CampoHorario id="reschedule-time" consulta={disponibilidade}
+            <CampoHorario id="reschedule-time" consulta={disponibilidade} validacao={validacao}
               valor={configurado ? horarioSelecionado : time} mudar={configurado ? selecionarHorario : setTime}
               atual={date === diaOriginal ? { appointmentDate: instanteOriginal, hora: originalTime } : null} />
           </div>
         </fieldset>
 
-        {errorMessage && <div className="alert alert-danger mt-3 mb-0" role="alert">{errorMessage}</div>}
-
         <div className="d-flex justify-content-end flex-wrap gap-2 mt-4">
+          <ErroAcao mensagem={errorMessage || validacao.resumo || (disponibilidade.erro && 'Atualize os horários para confirmar a remarcação.')
+            || (semHorarios && 'Escolha outra data com horários disponíveis.')} />
           <button type="button" className="btn btn-outline-secondary schedule-touch-btn" onClick={closeDialog} disabled={saving}>
             Cancelar
           </button>
           <button type="submit" className="btn text-white schedule-touch-btn" style={{ backgroundColor: 'var(--schedule-brand)' }}
-            disabled={saving || disponibilidade.carregando || Boolean(disponibilidade.erro) || (configurado && !horarioSelecionado)}>
+            disabled={saving || disponibilidade.carregando || Boolean(disponibilidade.erro) || semHorarios}>
             {saving ? 'Salvando...' : 'Confirmar remarcação'}
           </button>
         </div>
@@ -169,6 +187,9 @@ const ClinicSchedule = () => {
   const [expandedAppointmentId, setExpandedAppointmentId] = useState(null);
   const [appointmentToReschedule, setAppointmentToReschedule] = useState(null);
   const [mensagemAgenda, setMensagemAgenda] = useState(null);
+  const [falhaStatus, setFalhaStatus] = useState(null);
+  const [atualizandoStatus, setAtualizandoStatus] = useState(null);
+  const validacao = useErrosFormulario();
   const { clinicArea, clinicaId, userId } = useAuth();
   const role = localStorage.getItem('role');
   const podeConvenio = useCapacidadesTiss().includes(capacidadesTiss.autorizar);
@@ -179,6 +200,10 @@ const ClinicSchedule = () => {
   const disponibilidade = useDisponibilidade(selectedDate, profissionalDaConsulta);
   const [horarioSelecionado, selecionarHorario] = useState('');
   const configurado = disponibilidade.dados?.configurado;
+  const semHorarios = Boolean(configurado && !disponibilidade.dados.horarios.length);
+  const impedimentoAgenda = pacientes.erro ? 'Atualize a lista de pacientes para confirmar o agendamento.'
+    : disponibilidade.erro ? 'Atualize os horários para confirmar o agendamento.'
+      : semHorarios ? 'Escolha outra data ou outro profissional com horários disponíveis.' : '';
   const [modalidade, setModalidade] = useState('particular');
   const [plano, setPlano] = useState(planoVazio);
   const prefersReducedMotion = useReducedMotion();
@@ -199,10 +224,14 @@ const ClinicSchedule = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (submitting || disponibilidade.carregando || disponibilidade.erro || !profissionalDaConsulta) return;
+    if (submitting || pacientes.carregando || disponibilidade.carregando || impedimentoAgenda || !profissionalDaConsulta) return;
     const appointmentDate = configurado ? horarioSelecionado : `${selectedDate}T${scheduleForm.time}:00`;
-    if (configurado && !disponibilidade.dados.horarios.some(horario => horario.appointmentDate === appointmentDate)) return;
     setMensagemAgenda(null);
+    if (configurado && !disponibilidade.dados.horarios.some(horario => horario.appointmentDate === appointmentDate)) {
+      validacao.definirCampos({ appointmentDate: 'Selecione um horário disponível.' });
+      return;
+    }
+    validacao.limpar();
     setSubmitting(true);
     try {
       const creationResult = await createAppointment({
@@ -228,9 +257,11 @@ const ClinicSchedule = () => {
         : 'Agendamento realizado com sucesso!' });
     } catch (err) {
       const apiMessage = err?.response?.data?.error || err?.response?.data?.message;
-      setMensagemAgenda({ erro: true, texto: apiMessage || 'Não foi possível agendar. Tente novamente.' });
+      const campos = camposDaFalha(err, camposAgenda);
+      if (err?.response?.status === 409) campos.appointmentDate ??= 'Confira se o horário segue disponível e tente novamente.';
+      validacao.definirCampos(campos);
+      setMensagemAgenda({ erro: true, texto: apiMessage || 'Não foi possível agendar. Confira os dados preenchidos e tente novamente.' });
       if (err?.response?.status === 409 && configurado) {
-        selecionarHorario('');
         disponibilidade.recarregar();
       }
     } finally {
@@ -239,13 +270,29 @@ const ClinicSchedule = () => {
   };
 
   const handleStatusChange = async (appointmentId, newStatus) => {
+    if (atualizandoStatus) return;
+    setAtualizandoStatus({ id: appointmentId, status: newStatus });
+    setFalhaStatus(null);
     try {
       await updateAppointmentStatus(appointmentId, newStatus);
       atualizarAgenda();
     } catch (erro) {
-      setMensagemAgenda({ erro: true, texto: erro?.response?.data?.error || 'Não foi possível atualizar o agendamento.' });
+      setFalhaStatus({ id: appointmentId, status: newStatus, texto: erro?.response?.data?.error || erro?.response?.data?.message ||
+        'Não foi possível atualizar o agendamento. Tente novamente.' });
+    } finally {
+      setAtualizandoStatus(null);
     }
   };
+
+  function acaoStatus(id, status, classe, rotulo, rotuloOcupado) {
+    const emCurso = atualizandoStatus?.id === id && atualizandoStatus.status === status;
+    return <>
+      {falhaStatus?.id === id && falhaStatus.status === status && <ErroAcao mensagem={falhaStatus.texto} />}
+      <button type="button" className={classe} disabled={Boolean(atualizandoStatus)} onClick={() => handleStatusChange(id, status)}>
+        {emCurso ? rotuloOcupado : rotulo}
+      </button>
+    </>;
+  }
 
   const handleAddToWaitingLine = async (appointment) => {
     try {
@@ -354,6 +401,8 @@ const ClinicSchedule = () => {
               setSelectedDate(e.target.value);
               selecionarHorario('');
               setPlano(planoVazio);
+              validacao.limpar();
+              setMensagemAgenda(null);
             }}
           />
         </div>
@@ -370,22 +419,28 @@ const ClinicSchedule = () => {
           >
             <div className="card-body p-4">
               <h5 className="fw-bold mb-4" style={{ color: '#1E6B65' }}>Novo Agendamento</h5>
-              <form onSubmit={handleSubmit}>
+              <form {...validacao.formProps} onSubmit={handleSubmit} aria-busy={submitting}>
                 <div className="mb-3">
                   <label htmlFor="schedule-patient" className="form-label text-muted small fw-bold">Paciente</label>
                   <select
                     id="schedule-patient"
                     className="form-select schedule-input"
                     value={scheduleForm.patientId}
-                    onChange={(e) => { setScheduleForm({ ...scheduleForm, patientId: e.target.value }); setPlano(planoVazio); }}
+                    onChange={(e) => {
+                      setScheduleForm({ ...scheduleForm, patientId: e.target.value });
+                      setPlano(planoVazio);
+                      for (const campo of Object.keys(planoVazio)) validacao.limparCampo(campo);
+                    }}
                     required
                     disabled={pacientes.carregando || Boolean(pacientes.erro)}
+                    {...validacao.campo('patientId')}
                   >
                     <option value="">{pacientes.carregando ? 'Consultando pacientes…' : 'Selecione o paciente'}</option>
                     {pacientes.dados?.map(p => (
                       <option key={p._id} value={p._id}>{p.name.toUpperCase()}</option>
                     ))}
                   </select>
+                  <ErroCampo validacao={validacao} campo="patientId" />
                   {pacientes.erro && <div className="alert alert-danger py-2 mt-1" role="alert">
                     Não foi possível consultar pacientes. <button type="button" className="btn btn-sm btn-link"
                       onClick={pacientes.recarregar}>Tentar novamente</button>
@@ -393,41 +448,55 @@ const ClinicSchedule = () => {
                 </div>
 
                 {podeEscolherProfissional && <label className="form-label w-100 mb-3 small fw-semibold">Profissional do atendimento
-                  <select className="form-select schedule-input" value={profissionalId} onChange={e => {
+                  <select className="form-select schedule-input" aria-label="Profissional do atendimento" value={profissionalId} onChange={e => {
                     setProfissionalId(e.target.value);
                     selecionarHorario('');
                     setScheduleForm(atual => ({ ...atual, time: '' }));
+                    validacao.limparCampo('appointmentDate');
                   }}
-                    required={role === 'recepcionista'}>
+                    required={role === 'recepcionista'} {...validacao.campo('profissionalId')}>
                     <option value="">{role === 'recepcionista' ? 'Selecione o profissional' : 'Eu mesmo'}</option>
                     {profissionais.dados?.filter(item => item._id !== userId).map(item => <option key={item._id} value={item._id}>{item.name}</option>)}
                   </select>
+                  <ErroCampo validacao={validacao} campo="profissionalId" />
                 </label>}
                 {profissionais.erro && <div className="alert alert-danger py-2" role="alert">Não foi possível consultar a equipe. <button type="button" className="btn btn-sm btn-link" onClick={profissionais.recarregar}>Tentar novamente</button></div>}
                 {podeConvenio && <label className="form-label w-100 mb-3 small fw-semibold">Modalidade
                   <select className="form-select schedule-input" value={modalidade}
-                    onChange={e => { setModalidade(e.target.value); setPlano(planoVazio); }}>
+                    onChange={e => {
+                      setModalidade(e.target.value);
+                      setPlano(planoVazio);
+                      for (const campo of Object.keys(planoVazio)) validacao.limparCampo(campo);
+                    }}>
                     <option value="particular">Particular</option><option value="convenio">Convênio</option>
                   </select>
                 </label>}
-                {podeConvenio && modalidade === 'convenio' && <PlanejamentoConvenio pacienteId={scheduleForm.patientId} data={selectedDate} plano={plano} mudar={setPlano} />}
+                {podeConvenio && modalidade === 'convenio' && <PlanejamentoConvenio pacienteId={scheduleForm.patientId}
+                  data={selectedDate} plano={plano} mudar={novo => {
+                    for (const campo of Object.keys(novo)) if (novo[campo] !== plano[campo]) validacao.limparCampo(campo);
+                    setPlano(novo);
+                  }} validacao={validacao} />}
 
                 <div className="mb-3">
-                  <CampoHorario id="schedule-time" consulta={disponibilidade}
+                  <CampoHorario id="schedule-time" consulta={disponibilidade} validacao={validacao}
                     valor={configurado ? horarioSelecionado : scheduleForm.time}
                     mudar={configurado ? selecionarHorario : time => setScheduleForm(atual => ({ ...atual, time }))}
                     bloqueado={!profissionalDaConsulta} />
                 </div>
 
                 <div className="mb-4">
-                  <label className="form-label text-muted small fw-bold">Observações / Motivo</label>
+                  <label htmlFor="schedule-notes" className="form-label text-muted small fw-bold">Observações / Motivo</label>
                   <textarea
+                    id="schedule-notes"
                     className="form-control schedule-input"
                     rows="3"
                     placeholder="Ex: Primeira consulta, Retorno de exames..."
                     value={scheduleForm.notes}
+                    maxLength={300}
                     onChange={(e) => setScheduleForm({ ...scheduleForm, notes: e.target.value })}
+                    {...validacao.campo('notes')}
                   />
+                  <ErroCampo validacao={validacao} campo="notes" />
                 </div>
 
                 <div className="mb-4">
@@ -450,11 +519,11 @@ const ClinicSchedule = () => {
                   )}
                 </div>
 
-                {mensagemAgenda && <div className={`alert ${mensagemAgenda.erro ? 'alert-danger' : 'alert-success'} py-2`}
-                  role={mensagemAgenda.erro ? 'alert' : 'status'}>{mensagemAgenda.texto}</div>}
+                {mensagemAgenda && !mensagemAgenda.erro && <div className="alert alert-success py-2" role="status">{mensagemAgenda.texto}</div>}
+                <ErroAcao mensagem={(mensagemAgenda?.erro && mensagemAgenda.texto) || validacao.resumo || impedimentoAgenda} />
                 <button type="submit" className="btn text-white w-100 py-2 shadow-sm" style={{ backgroundColor: '#1E6B65' }}
-                  disabled={submitting || !scheduleForm.patientId || !profissionalDaConsulta || disponibilidade.carregando || Boolean(disponibilidade.erro) ||
-                    (configurado && !horarioSelecionado)}>
+                  disabled={submitting || pacientes.carregando || disponibilidade.carregando || Boolean(impedimentoAgenda) ||
+                    (!podeEscolherProfissional && !profissionalDaConsulta)}>
                   {submitting ? 'Agendando...' : 'Confirmar Agendamento'}
                 </button>
               </form>
@@ -582,18 +651,12 @@ const ClinicSchedule = () => {
                                             </button>
                                           )}
 
-                                          <button className="btn btn-sm btn-outline-success schedule-touch-btn" onClick={() => handleStatusChange(appt._id, 'confirmado')}>
-                                            Confirmar
-                                          </button>
+                                          {acaoStatus(appt._id, 'confirmado', 'btn btn-sm btn-outline-success schedule-touch-btn', 'Confirmar', 'Confirmando…')}
                                           <button type="button" className="btn btn-sm btn-outline-secondary schedule-touch-btn" aria-haspopup="dialog" onClick={() => setAppointmentToReschedule(appt)}>
                                             Remarcar
                                           </button>
-                                          <button className="btn btn-sm btn-outline-secondary schedule-touch-btn" onClick={() => handleStatusChange(appt._id, 'atendido')}>
-                                            Marcar como Atendido
-                                          </button>
-                                          <button className="btn btn-sm btn-outline-danger schedule-touch-btn" onClick={() => handleStatusChange(appt._id, 'cancelado')}>
-                                            Cancelar Agendamento
-                                          </button>
+                                          {acaoStatus(appt._id, 'atendido', 'btn btn-sm btn-outline-secondary schedule-touch-btn', 'Marcar como Atendido', 'Salvando…')}
+                                          {acaoStatus(appt._id, 'cancelado', 'btn btn-sm btn-outline-danger schedule-touch-btn', 'Cancelar Agendamento', 'Cancelando…')}
                                         </div>
                                       </div>
                                     </motion.div>
@@ -675,18 +738,12 @@ const ClinicSchedule = () => {
                                   </button>
                                 )}
 
-                                <button className="btn btn-outline-success schedule-touch-btn w-100" onClick={() => handleStatusChange(appt._id, 'confirmado')}>
-                                  Confirmar
-                                </button>
+                                {acaoStatus(appt._id, 'confirmado', 'btn btn-outline-success schedule-touch-btn w-100', 'Confirmar', 'Confirmando…')}
                                 <button type="button" className="btn btn-outline-secondary schedule-touch-btn w-100" aria-haspopup="dialog" onClick={() => setAppointmentToReschedule(appt)}>
                                   Remarcar
                                 </button>
-                                <button className="btn btn-outline-secondary schedule-touch-btn w-100" onClick={() => handleStatusChange(appt._id, 'atendido')}>
-                                  Marcar como Atendido
-                                </button>
-                                <button className="btn btn-outline-danger schedule-touch-btn w-100" onClick={() => handleStatusChange(appt._id, 'cancelado')}>
-                                  Cancelar Agendamento
-                                </button>
+                                {acaoStatus(appt._id, 'atendido', 'btn btn-outline-secondary schedule-touch-btn w-100', 'Marcar como Atendido', 'Salvando…')}
+                                {acaoStatus(appt._id, 'cancelado', 'btn btn-outline-danger schedule-touch-btn w-100', 'Cancelar Agendamento', 'Cancelando…')}
                               </motion.div>
                             )}
                           </AnimatePresence>

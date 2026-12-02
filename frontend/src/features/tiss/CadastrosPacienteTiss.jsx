@@ -1,10 +1,13 @@
 import { useCallback, useState } from 'react';
 import { Aviso, Drawer, Estado } from './PainelTiss';
-import { capacidadesTiss, consultarAutorizacoes, consultarCarteira, consultarCoberturas, consultarPlanejamento, criarCadastro,
+import { capacidadesTiss, consultarAutorizacoes, consultarCarteira, consultarCoberturas, consultarConveniosClinica,
+  consultarContratosElegiveis, consultarPlanejamento, consultarVinculos, criarCadastro,
   listarTodas, profissionaisDaAgenda, salvarCobertura } from './tissApi';
 import { diaTiss, useGravacaoTiss, versoesAtuais } from './operacaoTiss';
-import { dataBR, erroTiss } from './selecaoTiss';
+import { codigoErro, dataBR, erroTiss } from './selecaoTiss';
 import { useConsultaTiss } from './useConsultaTiss';
+import { useErrosFormulario } from './useErrosFormulario';
+import { ErroAcao, ErroCampo } from './ErrosFormulario';
 import './FaturamentoTiss.css';
 
 function CarteiraBeneficiario({ pacienteId, cobertura }) {
@@ -16,45 +19,98 @@ function CarteiraBeneficiario({ pacienteId, cobertura }) {
   return <small role="status">{carteira.carregando ? 'Consultando carteirinha…' : `Carteirinha ${carteira.dados?.carteira ?? 'indisponível'}`}</small>;
 }
 
-function CoberturaForm({ pacienteId, cobertura, contratos, salvar, cancelar }) {
+function CoberturaForm({ pacienteId, cobertura, convenios, contratoAtual, salvar, cancelar }) {
   const { gravar, ocupado, erro } = useGravacaoTiss();
+  const validacao = useErrosFormulario();
+  const [convenioId, setConvenioId] = useState(cobertura?.convenioId ?? '');
+  const [inicio, setInicio] = useState(cobertura?.vigenciaDeclarada.inicio ?? diaTiss());
+  const [contratoEscolhido, setContratoEscolhido] = useState('');
+  const contratoFixo = cobertura?.codigoContrato;
+  const carregar = useCallback(signal => consultarContratosElegiveis(convenioId, inicio, signal), [convenioId, inicio]);
+  const consulta = useConsultaTiss(carregar, Boolean(convenioId && inicio && !contratoFixo));
+  const elegiveis = consulta.dados ?? [];
+  const codigoContrato = contratoFixo ?? (elegiveis.length === 1 ? elegiveis[0].codigo : contratoEscolhido);
+  const opcoes = convenios.filter(item => item.ativo !== false || item._id === convenioId);
+  const nomeConvenio = opcoes.find(item => item._id === convenioId)?.nome;
+
   async function enviar(evento) {
     evento.preventDefault();
     const campos = new FormData(evento.currentTarget);
     const carteira = String(campos.get('carteira')).trim();
+    const fim = campos.get('fim') || null;
+    const validade = campos.get('validade') || null;
+    const ativo = campos.has('ativo');
+    const invalidos = {};
+    if (fim && fim <= inicio) invalidos.fim = 'O fim deve ser posterior ao início da cobertura.';
+    if (ativo && validade && validade < inicio) invalidos.validade = 'A carteirinha deve estar válida no início da cobertura.';
+    if (elegiveis.length > 1 && !elegiveis.some(item => item.codigo === codigoContrato)) {
+      invalidos.contrato = 'Selecione um contrato para distinguir as opções do convênio.';
+    }
+    validacao.definirCampos(invalidos);
+    if (Object.keys(invalidos).length) return;
     const entrada = {
-      codigoContrato: cobertura?.codigoContrato ?? campos.get('contrato'),
-      ativo: campos.has('ativo'),
-      vigencia: { inicio: campos.get('inicio'), fim: campos.get('fim') || null },
-      validadeCarteira: campos.get('validade') || null,
+      ...(convenioId && { convenioId }),
+      ...(codigoContrato && { codigoContrato }),
+      ativo, vigencia: { inicio, fim }, validadeCarteira: validade,
       ...(carteira && { carteira }),
-      ...(cobertura ? { expectedRevision: cobertura.versao } : { codigo: campos.get('codigo') })
+      ...(cobertura && { expectedRevision: cobertura.versao })
     };
-    if (await gravar(entrada, dados => salvarCobertura(pacienteId, cobertura?.codigo, dados))) salvar();
+    const resultado = await gravar(entrada, async dados => {
+      try { return await salvarCobertura(pacienteId, cobertura?.codigo, dados); }
+      catch (falha) {
+        const campo = { TISS_CARTEIRA_EXPIRADA: 'validade', TISS_CONVENIO_NAO_ENCONTRADO: 'convenio',
+          TISS_CONTRATO_NAO_ENCONTRADO: 'contrato', TISS_VIGENCIA_REVISAO: 'inicio' }[codigoErro(falha)];
+        if (campo) validacao.definirCampos({ [campo]: erroTiss(falha, 'Confira este campo.') });
+        throw falha;
+      }
+    });
+    if (resultado) salvar(resultado);
   }
-  return <form onSubmit={enviar} className="tiss-editar-contrato">
+
+  return <form {...validacao.formProps} onSubmit={enviar} className="tiss-editar-contrato">
     <h3>{cobertura ? 'Revisar cobertura' : 'Adicionar cobertura'}</h3>
-    {erro && <Aviso tom="erro">{erro}</Aviso>}
     <fieldset disabled={ocupado} className="tiss-grade-form border-0 m-0 p-0">
-      <label className="tiss-campo">Identificação da cobertura<input name="codigo" required maxLength={64}
-        defaultValue={cobertura?.codigo} readOnly={Boolean(cobertura)} /></label>
-      <label className="tiss-campo">Convênio e contrato<select name="contrato" required disabled={Boolean(cobertura)}
-        defaultValue={cobertura?.codigoContrato ?? ''}>
-        <option value="">Selecione</option>
-        {versoesAtuais(contratos).filter(item => item.ativo || item.codigo === cobertura?.codigoContrato).map(item =>
-          <option key={item.codigo} value={item.codigo}>{item.operadoraNome ? `${item.operadoraNome} · ${item.codigo}` : item.codigo}</option>)}
-      </select></label>
+      {(!contratoFixo || convenioId) && <label className="tiss-campo">Convênio<select value={convenioId} required
+        disabled={Boolean(cobertura?.convenioId)} onChange={e => { setConvenioId(e.target.value); setContratoEscolhido(''); }}
+        {...validacao.campo('convenio')}>
+        <option value="">{opcoes.length ? 'Selecione o convênio' : 'Cadastre ou vincule um convênio em Minha Clínica'}</option>
+        {opcoes.map(item => <option key={item._id} value={item._id}>{item.nome}</option>)}
+      </select><ErroCampo validacao={validacao} campo="convenio" /></label>}
+      {(contratoFixo || elegiveis.length === 1) && <div className="tiss-campo">
+        <strong>Contrato</strong>
+        <span>{contratoAtual?.nome || elegiveis[0]?.nome || 'Contrato cadastrado'}</span>
+        <small className="tiss-muted tiss-texto-quebrar">{codigoContrato}</small>
+      </div>}
+      {elegiveis.length > 1 && <label className="tiss-campo">Contrato<select value={contratoEscolhido} required
+        onChange={e => setContratoEscolhido(e.target.value)} {...validacao.campo('contrato')}>
+        <option value="">Selecione o contrato</option>
+        {elegiveis.map(item => <option value={item.codigo} key={item.codigo}>{item.nome || 'Contrato ' + item.codigo}</option>)}
+      </select><ErroCampo validacao={validacao} campo="contrato" /></label>}
       <label className="tiss-campo">Carteira do beneficiário<input name="carteira" required={!cobertura} maxLength={20}
-        autoComplete="off" placeholder={cobertura ? 'Em branco mantém a carteira atual' : undefined} /></label>
-      <label className="tiss-campo">Validade da carteira<input name="validade" type="date" defaultValue={cobertura?.validadeCarteira ?? ''} /></label>
-      <label className="tiss-campo">Início da cobertura<input name="inicio" type="date" required
-        min={cobertura?.vigenciaDeclarada.inicio} defaultValue={cobertura?.vigenciaDeclarada.inicio ?? diaTiss()} /></label>
-      <label className="tiss-campo">Fim da cobertura<input name="fim" type="date" defaultValue={cobertura?.vigenciaDeclarada.fim ?? ''} /></label>
+        autoComplete="off" placeholder={cobertura ? 'Em branco mantém a carteira atual' : undefined} {...validacao.campo('carteira')} />
+        <ErroCampo validacao={validacao} campo="carteira" />
+      </label>
+      <label className="tiss-campo">Validade da carteira<input name="validade" type="date" defaultValue={cobertura?.validadeCarteira ?? ''}
+        {...validacao.campo('validade')} /><ErroCampo validacao={validacao} campo="validade" /></label>
+      <label className="tiss-campo">Início da cobertura<input name="inicio" type="date" required value={inicio}
+        onChange={e => { setInicio(e.target.value); setContratoEscolhido(''); }} min={cobertura?.vigenciaDeclarada.inicio}
+        {...validacao.campo('inicio')} /><ErroCampo validacao={validacao} campo="inicio" /></label>
+      <label className="tiss-campo">Fim da cobertura<input name="fim" type="date" defaultValue={cobertura?.vigenciaDeclarada.fim ?? ''}
+        {...validacao.campo('fim')} /><ErroCampo validacao={validacao} campo="fim" /></label>
       <label className="tiss-check-linha"><input name="ativo" type="checkbox" defaultChecked={cobertura?.ativo ?? true} /> Cobertura ativa</label>
     </fieldset>
+    {consulta.carregando && <small role="status">Consultando contratos na data informada…</small>}
+    {consulta.erro && <Aviso>Contrato ainda sem confirmação. A carteirinha pode ser salva. <button type="button" className="tiss-link"
+      onClick={consulta.recarregar}>Tentar novamente</button></Aviso>}
+    {convenioId && !contratoFixo && consulta.dados?.length === 0 && <Aviso>
+      {nomeConvenio || 'Este convênio'} ainda não tem contrato elegível nesta data. Salve a carteirinha e complete o cadastro em Contratos e tarifas.
+    </Aviso>}
     <div className="tiss-form-acoes">
       <button type="button" className="tiss-acao" onClick={cancelar} disabled={ocupado}>Cancelar</button>
-      <button className="tiss-acao tiss-primaria" disabled={ocupado}>{ocupado ? 'Salvando…' : 'Salvar cobertura'}</button>
+      <div className="tiss-acao-final">
+        <ErroAcao mensagem={erro || validacao.resumo} />
+        <button className="tiss-acao tiss-primaria" disabled={ocupado}>{ocupado ? 'Salvando…' : 'Salvar cobertura'}</button>
+      </div>
     </div>
   </form>;
 }
@@ -69,58 +125,84 @@ function AutorizacaoForm({ pacienteId, salvar, cancelar }) {
   const cobertura = plano.dados?.coberturas.find(item => item.codigo === codigo);
   const equipeSolicitante = equipe.dados?.filter(item => item.role !== 'administrador') ?? [];
   const { gravar, ocupado, erro } = useGravacaoTiss();
+  const validacao = useErrosFormulario();
   async function enviar(evento) {
     evento.preventDefault();
+    if (!cobertura) return;
     const campos = new FormData(evento.currentTarget);
+    const codigos = campos.getAll('tuss');
+    if (new Set(codigos).size !== codigos.length) {
+      validacao.definirCampos({ 'procedimento-0': 'Adicione cada procedimento apenas uma vez.' });
+      return;
+    }
+    validacao.limpar();
     const senha = String(campos.get('senha')).trim();
     const entrada = {
       pacienteId, codigoCobertura: cobertura.codigo, codigoContrato: cobertura.codigoContrato,
       solicitanteId: campos.get('solicitante'), numeroGuia: campos.get('guia'), dataAutorizacao: campos.get('data'),
       vigencia: { inicio, fim: campos.get('fim') || null },
       ...(senha && { senha }),
-      procedimentos: campos.getAll('tuss').map((codigoTuss, index) =>
+      procedimentos: codigos.map((codigoTuss, index) =>
         ({ codigoTuss, quantidadeAutorizada: Number(campos.getAll('sessoes')[index]) }))
     };
-    if (await gravar(entrada, dados => criarCadastro('/autorizacoes', dados))) salvar();
+    if (await gravar(entrada, async dados => {
+      try { return await criarCadastro('/autorizacoes', dados); }
+      catch (falha) {
+        const campo = { TISS_GUIA_DUPLICADA: 'guia', TISS_DATA_FUTURA: 'data',
+          TISS_SOLICITANTE_NAO_ENCONTRADO: 'solicitante', TISS_AUTORIZACAO_PROCEDIMENTO_INVALIDO: 'procedimento-0' }[codigoErro(falha)];
+        if (campo) validacao.definirCampos({ [campo]: erroTiss(falha, 'Confira este campo.') });
+        throw falha;
+      }
+    })) salvar();
   }
-  return <form onSubmit={enviar} className="tiss-editar-contrato">
+  return <form {...validacao.formProps} onSubmit={enviar} className="tiss-editar-contrato">
     <h3>Registrar autorização da operadora</h3>
-    {erro && <Aviso tom="erro">{erro}</Aviso>}
-    {(plano.erro || equipe.erro) && <Aviso tom="erro">{erroTiss(plano.erro ?? equipe.erro, 'Não foi possível consultar coberturas e profissionais.')}</Aviso>}
     <fieldset className="tiss-grade-form border-0 m-0 p-0" disabled={ocupado}>
       <label className="tiss-campo">Início da autorização<input type="date" value={inicio} required
-        onChange={evento => { setInicio(evento.target.value); setCodigo(''); }} /></label>
-      <label className="tiss-campo">Fim da autorização<input type="date" name="fim" min={inicio} /></label>
-      <label className="tiss-campo">Cobertura<select value={codigo} onChange={evento => setCodigo(evento.target.value)} required>
+        onChange={evento => { setInicio(evento.target.value); setCodigo(''); }} {...validacao.campo('inicio')} />
+        <ErroCampo validacao={validacao} campo="inicio" /></label>
+      <label className="tiss-campo">Fim da autorização<input type="date" name="fim" min={inicio} {...validacao.campo('fim')} />
+        <ErroCampo validacao={validacao} campo="fim" /></label>
+      <label className="tiss-campo">Cobertura<select value={codigo} onChange={evento => setCodigo(evento.target.value)} required
+        {...validacao.campo('cobertura')}>
         <option value="">{plano.carregando ? 'Carregando…' : 'Selecione'}</option>
-        {plano.dados?.coberturas.map(item => <option key={item.codigo} value={item.codigo}>{item.operadora} · {item.codigo}</option>)}
-      </select></label>
-      <label className="tiss-campo">Profissional solicitante<select name="solicitante" required>
+        {plano.dados?.coberturas.map(item => <option key={item.codigo} value={item.codigo}>{item.operadora}{item.nomeContrato ? ' — ' + item.nomeContrato : ''}</option>)}
+      </select><ErroCampo validacao={validacao} campo="cobertura" /></label>
+      <label className="tiss-campo">Profissional solicitante<select name="solicitante" required {...validacao.campo('solicitante')}>
         <option value="">{equipe.carregando ? 'Carregando…' : 'Selecione'}</option>
         {equipeSolicitante.map(item => <option key={item._id} value={item._id}>{item.name}</option>)}
-      </select></label>
-      <label className="tiss-campo">Número da guia da operadora<input name="guia" maxLength={20} required /></label>
-      <label className="tiss-campo">Data da autorização<input name="data" type="date" required max={diaTiss()} defaultValue={diaTiss()} /></label>
+      </select><ErroCampo validacao={validacao} campo="solicitante" /></label>
+      <label className="tiss-campo">Número da guia da operadora<input name="guia" maxLength={20} required {...validacao.campo('guia')} />
+        <ErroCampo validacao={validacao} campo="guia" /></label>
+      <label className="tiss-campo">Data da autorização<input name="data" type="date" required max={diaTiss()} defaultValue={diaTiss()}
+        {...validacao.campo('data')} /><ErroCampo validacao={validacao} campo="data" /></label>
       <label className="tiss-campo">Senha da autorização (quando informada)<input name="senha" maxLength={20} type="password" autoComplete="off" /></label>
     </fieldset>
     {cobertura && <fieldset key={cobertura.codigo} className="tiss-regras" disabled={ocupado}>
       <legend>Procedimentos e sessões autorizadas</legend>
       {Array.from({ length: quantidadeLinhas }, (_, indice) => <div className="tiss-grade-form mb-2" key={indice}>
-        <label className="tiss-campo">Procedimento {indice + 1}<select name="tuss" required defaultValue="">
+        <label className="tiss-campo">Procedimento {indice + 1}<select name="tuss" required defaultValue=""
+          {...validacao.campo('procedimento-' + indice)}>
           <option value="">Selecione</option>
           {cobertura.procedimentos.map(item => <option key={item.codigoTuss} value={item.codigoTuss}>{item.codigoTuss} · {item.termo}</option>)}
-        </select></label>
-        <label className="tiss-campo">Sessões<input name="sessoes" type="number" min={1} max={1000} defaultValue={1} required /></label>
+        </select><ErroCampo validacao={validacao} campo={'procedimento-' + indice} /></label>
+        <label className="tiss-campo">Sessões<input name="sessoes" type="number" min={1} max={1000} defaultValue={1} required
+          {...validacao.campo('sessoes-' + indice)} /><ErroCampo validacao={validacao} campo={'sessoes-' + indice} /></label>
       </div>)}
       {quantidadeLinhas < cobertura.procedimentos.length && <button type="button" className="tiss-acao" onClick={() => setQuantidadeLinhas(valor => valor + 1)}>Adicionar procedimento</button>}
       {quantidadeLinhas > 1 && <button type="button" className="tiss-acao ms-2" onClick={() => setQuantidadeLinhas(valor => valor - 1)}>Remover último</button>}
     </fieldset>}
-    {!plano.carregando && plano.dados?.coberturas.length === 0 && <Aviso>Cadastre uma cobertura vigente para esta data.</Aviso>}
+    {plano.dados?.pendencias?.map(item => <Aviso key={item}>{item}</Aviso>)}
+    {!plano.dados?.pendencias?.length && plano.dados?.coberturas.length === 0 && <Aviso>Cadastre uma cobertura vigente para esta data.</Aviso>}
     <div className="tiss-form-acoes">
       <button type="button" className="tiss-acao" onClick={cancelar} disabled={ocupado}>Cancelar</button>
-      <button className="tiss-acao tiss-primaria" disabled={ocupado || !cobertura || !equipeSolicitante.length}>
-        {ocupado ? 'Salvando…' : 'Salvar autorização'}
-      </button>
+      <div className="tiss-acao-final">
+        <ErroAcao mensagem={erro || validacao.resumo || ((plano.erro || equipe.erro) &&
+          erroTiss(plano.erro ?? equipe.erro, 'Não foi possível consultar coberturas e profissionais.'))} />
+        <button className="tiss-acao tiss-primaria" disabled={ocupado || plano.carregando || equipe.carregando}>
+          {ocupado ? 'Salvando…' : 'Salvar autorização'}
+        </button>
+      </div>
     </div>
   </form>;
 }
@@ -136,7 +218,14 @@ export function CadastrosPacienteTiss({ paciente, capacidades, fechar }) {
   const carregarContratos = useCallback(signal => listarTodas('/contratos', {}, signal), []);
   const coberturas = useConsultaTiss(carregarCoberturas, podeConfigurar);
   const autorizacoes = useConsultaTiss(carregarAutorizacoes, podeAutorizar);
-  const contratos = useConsultaTiss(carregarContratos, podeConfigurar && edicao?.tipo === 'cobertura');
+  const contratos = useConsultaTiss(carregarContratos, podeConfigurar);
+  const convenios = useConsultaTiss(consultarConveniosClinica, podeConfigurar);
+  const vinculos = useConsultaTiss(consultarVinculos, podeConfigurar);
+  const contratosAtuais = new Map(versoesAtuais(contratos.dados ?? []).map(item => [item.codigo, item]));
+  const contratosPublicados = new Map(versoesAtuais((contratos.dados ?? []).filter(item => !item.rascunho)).map(item => [item.codigo, item]));
+  const nomeDoConvenio = new Map((convenios.dados ?? []).map(item => [item._id, item.nome]));
+  const nomeDaOperadora = new Map((vinculos.dados ?? []).map(item => [item.operadoraId, item.convenioNome || item.operadoraNome]));
+  const ultimaCobertura = [...versoesAtuais(coberturas.dados ?? []), ...(coberturas.dados ?? []).filter(item => !item.codigo)];
   const concluir = (consulta, texto) => {
     setEdicao(null); setCarteiraVisivel(null); consulta.recarregar(); setMensagem(texto);
   };
@@ -151,12 +240,15 @@ export function CadastrosPacienteTiss({ paciente, capacidades, fechar }) {
         {coberturas.carregando && <Estado titulo="Consultando coberturas" carregando />}
         {coberturas.erro && <Aviso tom="erro">{erroTiss(coberturas.erro, 'Não foi possível consultar as coberturas.')}</Aviso>}
         {coberturas.dados?.length === 0 && <p>Nenhuma cobertura TISS cadastrada.</p>}
-        <ul className="tiss-lista-registros">{versoesAtuais(coberturas.dados ?? []).map(item => <li key={item.id}>
-          <div><strong>{item.codigo} · {item.codigoContrato}</strong><small>Revisão {item.versao} · {item.ativo ? 'Ativa' : 'Inativa'} · {dataBR(item.vigenciaDeclarada.inicio)}</small>
+        <ul className="tiss-lista-registros">{ultimaCobertura.map(item => <li key={item.id}>
+          <div><strong>{[nomeDoConvenio.get(item.convenioId) || nomeDaOperadora.get(contratosPublicados.get(item.codigoContrato)?.operadoraId),
+            contratosPublicados.get(item.codigoContrato)?.nome].filter(Boolean).join(' — ') || 'Cobertura cadastrada'}</strong>
+            <small>{item.versao ? 'Revisão ' + item.versao : 'Cadastro legado'} · {item.ativo ? 'Ativa' : 'Inativa'} · {dataBR(item.vigenciaDeclarada.inicio)}</small>
+            {!item.codigoContrato && <small>Contrato será conferido na data do atendimento.</small>}
             {carteiraVisivel === item.id ? <CarteiraBeneficiario pacienteId={paciente._id} cobertura={item} />
               : <small>Carteirinha {item.finalCarteira ? `•••• ${item.finalCarteira}` : 'protegida'} · Validade {dataBR(item.validadeCarteira)}</small>}
           </div>
-          {!edicao && <div className="tiss-registro-acoes">
+          {!edicao && item.codigo && <div className="tiss-registro-acoes">
             <button className="tiss-link" type="button" onClick={() => setCarteiraVisivel(carteiraVisivel === item.id ? null : item.id)}>
               {carteiraVisivel === item.id ? 'Ocultar carteirinha' : 'Ver carteirinha'}
             </button>
@@ -164,10 +256,11 @@ export function CadastrosPacienteTiss({ paciente, capacidades, fechar }) {
           </div>}
         </li>)}</ul>
         {edicao?.tipo === 'cobertura' && <>
-          {contratos.carregando && <Estado titulo="Consultando contratos" carregando />}
-          {contratos.erro && <Aviso tom="erro">{erroTiss(contratos.erro, 'Não foi possível consultar os contratos.')}</Aviso>}
-          {contratos.dados?.length === 0 && <Aviso>Cadastre um contrato em Faturamento TISS antes de adicionar a cobertura.</Aviso>}
-          {contratos.dados?.length > 0 && <CoberturaForm pacienteId={paciente._id} cobertura={edicao.item} contratos={contratos.dados}
+          {convenios.carregando && <Estado titulo="Consultando convênios da clínica" carregando />}
+          {convenios.erro && <Aviso tom="erro">Não foi possível consultar os convênios.
+            <button type="button" className="tiss-link" onClick={convenios.recarregar}>Tentar novamente</button></Aviso>}
+          {!convenios.carregando && <CoberturaForm pacienteId={paciente._id} cobertura={edicao.item}
+            convenios={convenios.dados ?? []} contratoAtual={contratosAtuais.get(edicao.item?.codigoContrato)}
             cancelar={() => setEdicao(null)} salvar={() => concluir(coberturas, 'Cobertura gravada.')} />}
         </>}
       </section>}

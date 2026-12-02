@@ -255,7 +255,9 @@
 .tiss-fatos .tiss-link { min-height: 0; padding: .1rem .28rem; }
 .tiss-grade-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
 .tiss-app fieldset, .tiss-drawer fieldset { min-inline-size: 0; }
-.tiss-trilha-config { display: flex; flex-wrap: wrap; gap: .45rem; margin: 0 0 .85rem; }
+.tiss-trilha-config { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .45rem; margin: 0 0 .85rem; }
+.tiss-trilha-config .tiss-acao { justify-content: flex-start; text-align: start; }
+.tiss-trilha-config small { display: block; font-size: .72rem; color: var(--tiss-muted); }
 .tiss-trilha-config [aria-current="step"] { border-color: var(--tiss-action); color: var(--tiss-action); font-weight: 700; }
 .tiss-campo-largo { grid-column: 1 / -1; }
 .tiss-detalhes-form, .tiss-equipe, .tiss-regras { margin-top: .68rem; padding: .55rem .67rem; border: 1px solid var(--tiss-border); border-radius: .59rem; }
@@ -263,6 +265,13 @@
 .tiss-detalhes-form[open] summary { margin-bottom: .5rem; }
 .tiss-equipe legend, .tiss-regras legend { float: none; width: auto; margin: 0; padding-inline: .2rem; font-size: .81rem; font-weight: 750; }
 .tiss-form-acoes { margin-top: .8rem; justify-content: flex-end; }
+.tiss-acao-final { min-width: 0; max-width: 100%; display: grid; justify-items: end; }
+.tiss-texto-quebrar { overflow-wrap: anywhere; }
+.tiss-lista-registros .tiss-tarifa-linha { flex-wrap: wrap; align-items: end; }
+.tiss-tarifa-linha > .tiss-campo { flex: 0 1 12rem; min-width: min(8rem, 100%); }
+@media (max-width: 560px) {
+  .tiss-trilha-config, .tiss-grade-form { grid-template-columns: minmax(0, 1fr); }
+}
 .tiss-check-linha { display: flex; align-items: center; gap: .55rem; min-height: 40px; cursor: pointer; }
 .tiss-check-linha small { display: block; color: var(--tiss-muted); font-size: .75rem; }
 .tiss-sessao { padding: .38rem .55rem; border-bottom: 1px solid #e9f0ed; }

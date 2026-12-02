@@ -3,7 +3,7 @@ const { id, codigo } = require('./tiss.http.js');
 const { CAPACIDADES_TISS, CoberturaPacienteTiss, OperadoraTiss, codigoTuss22 } = require('./tiss.models.js');
 const { ErroTiss, obterCapacidades } = require('./tiss.service.js');
 const { consultarAutorizacao, listarAutorizacoes, exigirSolicitante } = require('./tiss.autorizacao.service.js');
-const { resolverCoberturaVigente, consultarTarifa, consultarTermosTuss, autorizacaoExigida } = require('./tiss.config.service.js');
+const { resolverCoberturaVigente, consultarTarifa, consultarTermosTuss, autorizacaoExigida, tarifaValida } = require('./tiss.config.service.js');
 
 const planoConvenio = z.strictObject({
   codigoCobertura: codigo,
@@ -43,6 +43,7 @@ async function validarPlanoConvenio({ clinicaId, usuarioId }, pacienteId, data, 
 async function consultarPlanejamento(clinicaId, pacienteId, data) {
   const codigos = await CoberturaPacienteTiss.distinct('codigo', { clinicaId, pacienteId, codigo: { $type: 'string' } }).read('primary');
   const coberturas = [];
+  const pendencias = [];
   for (const codigoCobertura of codigos.sort()) {
     try {
       const { contrato } = await resolverCoberturaVigente(clinicaId, pacienteId, codigoCobertura, data);
@@ -52,15 +53,18 @@ async function consultarPlanejamento(clinicaId, pacienteId, data) {
       const termos = tarifas.length && contrato.catalogoTussVersao
         ? await consultarTermosTuss(contrato.catalogoTussVersao, data, tarifas.map(item => item.codigoTuss)) : [];
       const nomes = new Map(termos.map(item => [item.codigo, item.termo]));
-      coberturas.push({
+      const procedimentos = tarifas.filter(tarifa => nomes.has(tarifa.codigoTuss) && tarifaValida(tarifa, contrato.regras))
+        .map(tarifa => ({
+          codigoTuss: tarifa.codigoTuss, termo: nomes.get(tarifa.codigoTuss), exigeAutorizacao: autorizacaoExigida(contrato.regras, tarifa)
+        }));
+      if (procedimentos.length) coberturas.push({
         codigo: codigoCobertura, codigoContrato: contrato.codigo, operadora: operadora.nome,
-        procedimentos: tarifas.filter(tarifa => nomes.has(tarifa.codigoTuss)).map(tarifa => ({
-          codigoTuss: tarifa.codigoTuss, termo: nomes.get(tarifa.codigoTuss),
-          exigeAutorizacao: autorizacaoExigida(contrato.regras, tarifa)
-        }))
+        nomeContrato: contrato.nome ?? null, procedimentos
       });
+      else pendencias.push('Configure uma tarifa com procedimento TUSS vigente na data do atendimento.');
     } catch (erro) {
       if (!(erro instanceof ErroTiss) || erro.status !== 404) throw erro;
+      if (erro.code !== 'TISS_COBERTURA_NAO_VIGENTE') pendencias.push(erro.message);
     }
   }
   const autorizacoes = [];
@@ -78,7 +82,7 @@ async function consultarPlanejamento(clinicaId, pacienteId, data) {
     if (!pagina.proximoCursor) break;
     cursor = pagina.proximoCursor;
   }
-  return { coberturas, autorizacoes };
+  return { coberturas, autorizacoes, ...(pendencias.length && { pendencias: [...new Set(pendencias)] }) };
 }
 
 module.exports = { planoConvenio, validarPlanoConvenio, consultarPlanejamento };

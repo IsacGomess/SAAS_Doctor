@@ -23,22 +23,30 @@ function tocarGuarda(clinicaId, sessaoMongo) {
   });
 }
 
-async function gravarRevisaoParaEmissao(modelo, dados) {
+async function gravarComGuarda(clinicaId, gravar) {
   try {
     return await executarTransacaoEmissao(async sessaoMongo => {
-      await tocarGuarda(dados.clinicaId, sessaoMongo);
-      const [doc] = await modelo.create([dados], { session: sessaoMongo });
-      return doc;
+      await tocarGuarda(clinicaId, sessaoMongo);
+      return gravar(sessaoMongo);
     });
   } catch (erro) {
     if (erro.code !== 20) throw erro;
     // Em modo standalone o fechamento é indisponível para todos os processos.
     const topologia = await mongoose.connection.db.admin().command({ hello: 1 });
     if (topologia.isWritablePrimary === true && !topologia.setName && !topologia.isreplicaset && !topologia.msg) {
-      return modelo.create(dados);
+      return gravar();
     }
     throw new ErroTiss(503, 'TISS_TRANSACAO_INDISPONIVEL', 'A gravação protegida da configuração está indisponível.');
   }
 }
 
-module.exports = { tocarGuarda, gravarRevisaoParaEmissao, executarTransacaoEmissao };
+function gravarRevisaoParaEmissao(modelo, dados, verificar) {
+  return gravarComGuarda(dados.clinicaId, async sessaoMongo => {
+    await verificar?.(dados, sessaoMongo);
+    if (!sessaoMongo) return modelo.create(dados);
+    const [doc] = await modelo.create([dados], { session: sessaoMongo });
+    return doc;
+  });
+}
+
+module.exports = { tocarGuarda, gravarComGuarda, gravarRevisaoParaEmissao, executarTransacaoEmissao };

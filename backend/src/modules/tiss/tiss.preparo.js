@@ -8,7 +8,7 @@ const {
   CoberturaPacienteTiss, ContratoTissVersao, OperadoraTiss, EntidadeFaturadoraTiss, UnidadeExecutanteTiss,
   CatalogoTussTiss, TermoTussTiss
 } = require('./tiss.models.js');
-const { revisaoNaData, autorizacaoExigida } = require('./tiss.config.service.js');
+const { revisaoNaData, autorizacaoExigida, operadoraDoConvenio, tarifaValida } = require('./tiss.config.service.js');
 const { impressao } = require('./tiss.arquivo.js');
 const { PADROES, CENTAVOS_MAX } = require('./tiss.xml.js');
 const { lerCbosOficiais } = require('./tiss.xsd.js');
@@ -79,11 +79,16 @@ async function prepararItem({ doc, sessao, dados, complemento, clinicaId, dia, l
   const { codigoTuss, dataRealizacao } = sessao;
   const filtro = { clinicaId, pacienteId: doc.pacienteId, codigo: doc.codigoCobertura };
   const cobertura = await ler.vigente(CoberturaPacienteTiss, filtro, dataRealizacao, '+carteira');
-  if (!cobertura || cobertura.codigoContrato !== doc.codigoContrato || (cobertura.validadeCarteira && dataRealizacao > cobertura.validadeCarteira)) {
+  if (!cobertura || (cobertura.codigoContrato && cobertura.codigoContrato !== doc.codigoContrato) ||
+      (cobertura.validadeCarteira && dataRealizacao > cobertura.validadeCarteira)) {
     return pendencia('TISS_COBERTURA_NAO_VIGENTE', 'cobertura');
   }
   if (!cobertura.carteira) return pendencia('TISS_CAMPO_NECESSARIO', 'carteira');
-  const contrato = await ler.vigente(ContratoTissVersao, { clinicaId, codigo: cobertura.codigoContrato }, dataRealizacao);
+  if (cobertura.convenioId) {
+    const operadoraId = await operadoraDoConvenio(clinicaId, cobertura.convenioId, ler.um);
+    if (!operadoraId || String(operadoraId) !== String(doc.operadoraId)) return pendencia('TISS_COBERTURA_NAO_VIGENTE', 'cobertura');
+  } else if (!cobertura.codigoContrato) return pendencia('TISS_COBERTURA_NAO_VIGENTE', 'cobertura');
+  const contrato = await ler.vigente(ContratoTissVersao, { clinicaId, codigo: doc.codigoContrato }, dataRealizacao);
   if (!contrato?.regras || String(contrato.operadoraId) !== String(doc.operadoraId) || contrato.codigoPrestador !== doc.codigoPrestador) {
     return pendencia('TISS_CONTRATO_NAO_VIGENTE', 'contrato');
   }
@@ -106,7 +111,7 @@ async function prepararItem({ doc, sessao, dados, complemento, clinicaId, dia, l
   }
 
   const tarifa = contrato.tarifas?.find(item => item.codigoTuss === codigoTuss);
-  if (!tarifa || (tarifa.valorCentavos === 0 && !regras.permitirValorZero)) return pendencia('TISS_TARIFA_INDISPONIVEL', 'tarifa');
+  if (!tarifa || !tarifaValida(tarifa, regras)) return pendencia('TISS_TARIFA_INDISPONIVEL', 'tarifa');
   if (doc.dispensada && autorizacaoExigida(regras, tarifa)) {
     return pendencia('TISS_AUTORIZACAO_NECESSARIA', 'contrato');
   }

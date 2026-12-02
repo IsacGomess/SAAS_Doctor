@@ -5,8 +5,9 @@ const { codigoTuss22, versaoTuss, CatalogoTussTiss } = require('./tiss.models.js
 const { id, codigo, requestId, dia, pagina, validar, leitura, escrita } = require('./tiss.http.js');
 const {
   listarCadastro, criarCadastro, listarContratos, consultarContrato, salvarContrato, consultarTarifa,
-  listarCoberturas, consultarCobertura, salvarCobertura, consultarTermo
+  listarCoberturas, consultarCobertura, salvarCobertura, consultarTermo, listarContratosElegiveis
 } = require('./tiss.config.service.js');
+const { pesquisarTermosTuss } = require('./tiss.busca-tuss.js');
 
 const nome = z.string().trim().min(1).max(150);
 const versao = z.number().int().positive();
@@ -26,14 +27,16 @@ const documento = z.discriminatedUnion('tipo', [
   z.strictObject({ tipo: z.literal('cpf'), numero: z.string().regex(/^\d{11}$/) }),
   z.strictObject({ tipo: z.literal('cnpj'), numero: z.string().regex(/^[a-z0-9]{12}\d{2}$/i).transform(v => v.toUpperCase()) })
 ]);
-const entidadeBody = z.strictObject({ codigo, nome, documento, requestId });
-const unidadeBody = z.strictObject({ codigo, nome, cnes: z.string().regex(/^\d{7}$/).optional(), requestId });
+const entidadeBody = z.strictObject({ codigo: codigo.optional(), nome, documento, requestId });
+const unidadeBody = z.strictObject({ codigo: codigo.optional(), nome, cnes: z.string().regex(/^\d{7}$/).optional(), requestId });
 
 const contratoCampos = {
+  nome: nome.optional(),
+  rascunho: z.boolean().optional(),
   operadoraId: id,
-  entidadeFaturadoraId: id,
-  unidadeExecutanteId: id,
-  codigoPrestador: z.string().trim().min(1).max(14),
+  entidadeFaturadoraId: id.optional(),
+  unidadeExecutanteId: id.optional(),
+  codigoPrestador: z.string().trim().min(1).max(14).optional(),
   vigencia,
   comunicacao: z.string().regex(/^\d{2}\.\d{2}\.\d{2}$/),
   formatoRemessa: z.enum(['xml', 'zip']),
@@ -59,23 +62,31 @@ const contratoCampos = {
   })).transform(itens => [...itens].sort((a, b) => a.codigoTuss.localeCompare(b.codigoTuss))).default([]),
   requestId
 };
-const contratoNovo = z.strictObject({ codigo, ...contratoCampos });
-const contratoRevisao = z.strictObject({ ...contratoCampos, expectedRevision: versao });
+const prestadorCompleto = v => v.rascunho || Boolean(v.entidadeFaturadoraId && v.unidadeExecutanteId && v.codigoPrestador);
+const contratoNovo = z.strictObject({ codigo: codigo.optional(), ...contratoCampos }).refine(prestadorCompleto);
+const contratoRevisao = z.strictObject({ ...contratoCampos, expectedRevision: versao }).refine(prestadorCompleto);
 
 const coberturaCampos = {
-  codigoContrato: codigo,
+  convenioId: id.optional(),
+  codigoContrato: codigo.optional(),
   carteira: z.string().trim().min(1).max(20),
   validadeCarteira: dia.nullable().optional(),
   ativo: z.boolean().default(true),
   vigencia,
   requestId
 };
-const coberturaNova = z.strictObject({ codigo, ...coberturaCampos });
+const coberturaNova = z.strictObject({ codigo: codigo.optional(), ...coberturaCampos })
+  .refine(v => Boolean(v.convenioId || v.codigoContrato));
 const coberturaRevisao = z.strictObject({
   ...coberturaCampos, carteira: coberturaCampos.carteira.optional(), expectedRevision: versao
 });
 
 const consultaTermo = z.strictObject({ versao: edicao, data: dia });
+const consultaPesquisa = z.strictObject({
+  q: z.string().trim().min(2).max(80).or(z.literal('')).default(''),
+  data: dia, versao: edicao.optional(),
+  limite: z.string().regex(/^(?:[1-9]|1[0-9]|2[0-5])$/).transform(Number).optional()
+});
 const consultaTarifa = z.strictObject({ data: dia });
 
 function criarRotasConfiguracao(exigirConfiguracao) {
@@ -95,10 +106,15 @@ function criarRotasConfiguracao(exigirConfiguracao) {
   }
 
   routes.get('/contratos', exigirConfiguracao, async (req, res) => {
-    leitura(res, await listarContratos(req.tiss.clinicaId, validar(pagina, req.query)));
+    leitura(res, await listarContratos(req.tiss.clinicaId, validar(pagina.extend({ operadoraId: id.optional() }), req.query)));
   });
   routes.post('/contratos', proteger, async (req, res) => {
     escrita(res, await salvarContrato(req.tiss, validar(contratoNovo, req.body)));
+  });
+  routes.get('/convenios/:convenioId/contratos', exigirConfiguracao, async (req, res) => {
+    const convenioId = validar(id, req.params.convenioId);
+    const { data } = validar(z.strictObject({ data: dia }), req.query);
+    leitura(res, await listarContratosElegiveis(req.tiss.clinicaId, { convenioId, data }));
   });
   routes.get('/contratos/:codigo', exigirConfiguracao, async (req, res) => {
     const chave = validar(codigo, req.params.codigo);
@@ -138,6 +154,9 @@ function criarRotasConfiguracao(exigirConfiguracao) {
   routes.get('/tuss/22', async (_req, res) => {
     const edicoes = await CatalogoTussTiss.find({ tabela: '22' }).select('versao -_id').sort({ versao: -1 }).limit(50).read('primary').lean();
     leitura(res, edicoes.map(item => item.versao));
+  });
+  routes.get('/tuss/22/pesquisa', async (req, res) => {
+    leitura(res, await pesquisarTermosTuss(validar(consultaPesquisa, req.query)));
   });
   routes.get('/tuss/22/:codigo', async (req, res) => {
     const { versao, data } = validar(consultaTermo, req.query);

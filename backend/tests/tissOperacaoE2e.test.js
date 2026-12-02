@@ -24,8 +24,9 @@ const contas = {
 const profissional = 'Fisioterapeuta E2E';
 const paciente = 'Paciente Fictício de Integração';
 const particular = 'Paciente Particular E2E';
-const operadora = 'Operadora Fictícia E2E';
-const convenio = 'Convênio Sintético E2E';
+const operadora = 'GEAP';
+const operadoraPendente = 'AMIL';
+const nomeContrato = 'Fisioterapia ambulatorial';
 const hoje = () => new Intl.DateTimeFormat('en-CA', {
   year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'America/Recife'
 }).format(new Date());
@@ -72,7 +73,7 @@ async function prepararDados(t, pasta, dia) {
   const { catalogo, termos } = JSON.parse(execFileSync('python3', [
     join(backend, 'scripts/preparar-tuss22.py'), process.env.TISS_TEST_TUSS_ZIP
   ], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }));
-  const termo = termos.find(item => item.termo.length < 80 && item.inicioVigencia <= dia && !item.fimVigencia);
+  const termo = termos.find(item => item.codigo === '50000144' && item.inicioVigencia <= dia && !item.fimVigencia);
   assert.ok(termo);
 
   const base = path => require(join(backend, 'src/modules', path));
@@ -101,14 +102,11 @@ async function prepararDados(t, pasta, dia) {
     await Subscription.create({ ownerType: 'clinic', ownerId: clinicaId, plan: 'clinic', status: 'active' });
     await ConcessaoTiss.create({ clinicaId, usuarioId: admin._id, capacidades: Object.values(CAPACIDADES_TISS) });
   }
-  const cadop = join(pasta, 'cadop-sintetico.csv');
-  const outrasOperadoras = Array.from({ length: 499 }, (_, i) => `${900000 + i};Operadora de teste ${i};`);
-  await writeFile(cadop, ['Registro_ANS;Razao_Social;Nome_Fantasia', `000001;${operadora};`, ...outrasOperadoras].join('\n'));
-  assert.equal(await atualizarOperadorasAns(mongoose.connection.db, { csv: cadop }), true);
+  assert.equal(await atualizarOperadorasAns(mongoose.connection.db, { csv: process.env.TISS_TEST_ANS_CSV }), true);
   await TermoTussTiss.insertMany(termos, { limit: 100 });
   await CatalogoTussTiss.create(catalogo);
   t.diagnostic('Fixture publicou catálogos, assinatura e contas sintéticas na instância descartável.');
-  return { xsd, codigoTuss: termo.codigo, versaoTuss: catalogo.versao };
+  return { xsd, codigoTuss: termo.codigo, termoTuss: termo.termo, versaoTuss: catalogo.versao };
 }
 
 async function safari(checar, porta, origem) {
@@ -249,7 +247,8 @@ async function iniciarAmbiente(t) {
   assert.ok(uri.startsWith('mongodb://127.0.0.1:'));
   const pasta = await mkdtemp(join(tmpdir(), 'med1-tiss-ui-'));
   t.after(() => rm(pasta, { recursive: true, force: true }));
-  assert.ok(process.env.TISS_TEST_XSD_ZIP && process.env.TISS_TEST_TUSS_ZIP, 'Informe os dois ZIPs oficiais locais.');
+  assert.ok(process.env.TISS_TEST_XSD_ZIP && process.env.TISS_TEST_TUSS_ZIP && process.env.TISS_TEST_ANS_CSV,
+    'Informe os dois ZIPs oficiais e o CSV CADOP local.');
   const dia = hoje();
   const ontem = diaAnterior(dia);
   const { xsd, codigoTuss, versaoTuss } = await prepararDados(t, pasta, ontem);
@@ -319,10 +318,10 @@ async function capturarFalha(t, navegador, erro) {
   t.diagnostic(`Evidências da falha E2E em ${pasta}`);
 }
 
-async function executarJornada(t, { navegador, dia, ontem, xsd, codigoTuss, versaoTuss }) {
+async function executarJornada(t, { navegador, dia, ontem, xsd, codigoTuss, termoTuss, versaoTuss }) {
   const { js, abrir, ver, clicar, mudar, entrar, comando, requisitar, requisicoes } = navegador;
   await comando('POST', '/window/rect', { width: 1440, height: 900 });
-  const evidencias = join(backend, '../docs/tiss/evidencias/operacao-local');
+  const evidencias = join(backend, '../docs/tiss/evidencias/operacao-refinada');
   await mkdir(evidencias, { recursive: true });
   async function captura(nome) {
     const png = await comando('GET', '/screenshot');
@@ -342,46 +341,82 @@ async function executarJornada(t, { navegador, dia, ontem, xsd, codigoTuss, vers
   assert.deepEqual((await consultar('/api/tiss/contratos')).itens, []);
   await abrir('/dashboard/clinica');
   await clicar('Dados do prestador para o TISS');
-  await mudar('Cadastro', 'Faturadoras', true);
+  assert.deepEqual((await consultar('/api/convenios/list')).convenios, []);
+  assert.deepEqual((await consultar('/api/tiss/convenios/vinculos')).itens, []);
   await clicar('Nova faturadora');
-  await mudar('Código interno', 'FAT-E2E');
   await clicar('Salvar faturadora');
   await ver('Cadastro registrado.');
-  await mudar('Cadastro', '/unidades-executantes');
+  await clicar('Unidades executantes');
   await clicar('Nova unidade');
-  await mudar('Código interno', 'UNI-E2E');
   await mudar('CNES', '0000001');
   await clicar('Salvar unidade');
   await ver('Cadastro registrado.');
   t.diagnostic('1/12 · Unidade executante e faturadora cadastradas pela interface.');
 
-  await mudar('Cadastro', 'Convênios vinculados', true);
-  await clicar('Novo convênio');
-  await mudar('Nome do convênio', convenio);
-  await clicar('Salvar convênio');
-  const convenioId = await mudar('Convênio da clínica', convenio, true);
+  await clicar('Convênios');
+  for (const [registro, nome] of [['323080', operadora], ['326305', operadoraPendente]]) {
+    await mudar('Buscar por nome ou registro ANS', registro);
+    await clicar('Buscar operadoras');
+    await mudar('Operadora ANS', nome, true);
+    await clicar('Vincular operadora');
+    await ver('Operadora vinculada.');
+  }
+  const vinculos = (await consultar('/api/tiss/convenios/vinculos')).itens;
+  const vinculo = vinculos.find(item => item.registroAns === '323080');
+  const vinculoPendente = vinculos.find(item => item.registroAns === '326305');
+  assert.ok(vinculo && vinculoPendente);
+  await mudar('Buscar por nome ou registro ANS', '323080');
+  await clicar('Buscar operadoras');
   await mudar('Operadora ANS', operadora, true);
-  await clicar('Vincular operadora');
-  await ver('Operadora vinculada.');
-  assert.equal((await consultar(`/api/tiss/convenios/${convenioId}/vinculo`)).convenioId, convenioId);
-  t.diagnostic('2/12 · Convênio da clínica vinculado à operadora de referência pela interface.');
+  await ver('Operadora já vinculada');
+  assert.equal((await consultar('/api/tiss/convenios/vinculos')).itens.length, 2);
+  t.diagnostic('2/12 · Operadoras ANS vinculadas pela interface sem duplicar convênios.');
 
-  await mudar('Cadastro', '/contratos');
+  await clicar('Ver contratos de ' + vinculo.convenioNome);
   await clicar('Novo contrato');
-  await mudar('Código do contrato', 'CON-E2E');
+  await mudar('Nome do contrato', nomeContrato);
   await mudar('Operadora contratada', operadora, true);
-  await mudar('Entidade faturadora', 'Clínica Fictícia E2E', true);
-  await mudar('Unidade executante', 'Clínica Fictícia E2E', true);
-  await mudar('Início da vigência', ontem);
+  await mudar('Início da vigência', dia);
   await mudar('Código do prestador na operadora', '010101');
-  await mudar('Regra de autorização', 'sempre');
-  await mudar('Edição TUSS', versaoTuss);
-  await clicar('Adicionar tarifa', 'form.tiss-editar-contrato');
-  await mudar('Código TUSS', codigoTuss);
-  await mudar('Valor por sessão (R$)', '125,50');
   await clicar('Salvar contrato');
-  await ver('Contrato registrado.');
-  t.diagnostic('3–4/12 · Contrato e tarifa TUSS registrados pela interface.');
+  await ver('Adicione pelo menos uma tarifa ou salve como rascunho.');
+  assert.ok(await js(() => {
+    const alerta = document.querySelector('form.tiss-editar-contrato .tiss-acao-final [role="alert"]');
+    const nome = document.querySelector('form.tiss-editar-contrato input[name="nome"]');
+    return alerta && nome?.value === 'Fisioterapia ambulatorial';
+  }), 'O erro deve ficar junto à ação e os dados digitados devem permanecer.');
+  await clicar('Salvar rascunho');
+  await ver('Rascunho salvo.');
+  const draft = (await consultar('/api/tiss/contratos')).itens.find(item => item.nome === nomeContrato);
+  assert.equal(draft.rascunho, true);
+  const contratoUrl = '/api/tiss/contratos/' + encodeURIComponent(draft.codigo);
+  assert.equal((await requisitar(contratoUrl + '?data=' + dia)).status, 404);
+  await clicar('Abrir contrato');
+  await clicar('Editar rascunho');
+  await mudar('Buscar procedimento TUSS', termoTuss);
+  await clicar('Selecionar procedimento ' + codigoTuss);
+  await clicar('Adicionar tarifa');
+  await ver('Informe um valor válido.');
+  await mudar('Valor por sessão (R$)', '125,50');
+  await clicar('Adicionar tarifa');
+  await ver('Edição TUSS ' + versaoTuss);
+  await mudar('Buscar procedimento TUSS', codigoTuss);
+  await clicar('Selecionar procedimento ' + codigoTuss);
+  await clicar('Adicionar tarifa');
+  await ver('O procedimento já tem uma tarifa.');
+  await clicar('Publicar revisão');
+  await ver('Revisão publicada.');
+  assert.equal((await consultar(contratoUrl)).tarifas[0].codigoTuss, codigoTuss);
+  await clicar('Criar revisão');
+  await mudar('Início da vigência', ontem);
+  await clicar('Publicar revisão');
+  await ver('Revisão publicada.');
+  assert.equal((await consultar(contratoUrl + '?data=' + ontem)).versao, 3);
+  assert.equal((await consultar(contratoUrl + '?versao=2')).vigenciaDeclarada.inicio, dia);
+  assert.equal((await consultar(contratoUrl + '?versao=2')).vigenciaEfetiva, null);
+  await captura('contrato-desktop');
+  await clicar('Fechar conferência');
+  t.diagnostic('3–4/12 · Rascunho, tarifa por nome e código, publicação e correção de vigência verificados.');
 
   await mudar('Nome Completo', profissional);
   await mudar('E-mail', contas.profissional);
@@ -414,26 +449,36 @@ async function executarJornada(t, { navegador, dia, ontem, xsd, codigoTuss, vers
   await mudar('Telefone / WhatsApp', '81990000000');
   await clicar('Salvar e configurar convênios');
   await clicar('Adicionar cobertura');
-  await mudar('Identificação da cobertura', 'COB-E2E');
-  await mudar('Convênio e contrato', 'CON-E2E');
+  await mudar('Convênio', vinculo.convenioId);
   await mudar('Carteira do beneficiário', '000012345');
   await mudar('Validade da carteira', dia);
   await mudar('Início da cobertura', ontem);
   await clicar('Salvar cobertura');
   await ver('Cobertura gravada.');
+  await ver('GEAP — ' + nomeContrato);
   await clicar('Adicionar cobertura');
-  await mudar('Identificação da cobertura', 'COB-SECUNDARIA');
-  await mudar('Convênio e contrato', 'CON-E2E');
+  await mudar('Convênio', vinculoPendente.convenioId);
+  await ver('ainda não tem contrato elegível nesta data');
   await mudar('Carteira do beneficiário', '000012346');
   await clicar('Salvar cobertura');
-  await ver('COB-SECUNDARIA');
-  t.diagnostic('6/12 · Um cadastro de paciente com duas coberturas e carteiras cadastradas.');
+  await ver('Contrato será conferido na data do atendimento.');
+  const pacientes = (await consultar('/api/patients/list')).patients.find(item => item.name.toUpperCase() === paciente.toUpperCase())?._id;
+  assert.ok(pacientes, 'Paciente cadastrado disponível para consultar a cobertura.');
+  const coberturas = await consultar('/api/tiss/pacientes/' + pacientes + '/coberturas');
+  const coberturaAtiva = coberturas.itens.find(item => item.convenioId === vinculo.convenioId);
+  const coberturaPendente = coberturas.itens.find(item => item.convenioId === vinculoPendente.convenioId);
+  assert.equal(coberturaAtiva.codigoContrato, draft.codigo);
+  assert.equal(coberturaPendente.codigoContrato, null);
+  assert.equal(coberturaPendente.vigenciaDeclarada.fim, null);
+  const plano = await consultar('/api/tiss/pacientes/' + pacientes + '/planejamento?data=' + dia);
+  assert.ok(plano.pendencias.some(item => item.includes('Publique um contrato')));
+  t.diagnostic('6/12 · Duas carteiras no mesmo paciente, inclusive convênio com pendência financeira.');
 
   for (const [numeroGuia, dataAutorizacao, fim] of [['GEAP0001', dia, ''], ['GEAPEXPIRADA', ontem, ontem]]) {
     await clicar('Registrar autorização');
     await mudar('Início da autorização', dataAutorizacao);
     if (fim) await mudar('Fim da autorização', fim);
-    await mudar('Cobertura', 'COB-E2E');
+    await mudar('Cobertura', coberturaAtiva.codigo);
     await mudar('Profissional solicitante', profissionalId);
     await mudar('Número da guia da operadora', numeroGuia);
     await mudar('Data da autorização', dataAutorizacao);
@@ -462,7 +507,7 @@ async function executarJornada(t, { navegador, dia, ontem, xsd, codigoTuss, vers
   const horarioConcorrente = await mudar('Horário disponível', '10:00', true);
   await mudar('Horário disponível', '09:00', true);
   await mudar('Modalidade', 'convenio');
-  await mudar('Convênio e cobertura', 'COB-E2E');
+  await mudar('Convênio e cobertura', coberturaAtiva.codigo);
   await mudar('Procedimento', codigoTuss);
   const autorizacaoId = await mudar('Autorização', 'GEAP0001', true);
   assert.equal(await js(() => [...document.querySelectorAll('option')]
@@ -484,9 +529,14 @@ async function executarJornada(t, { navegador, dia, ontem, xsd, codigoTuss, vers
   assert.equal(vencida.vigenteNaData, false);
   const novaConsulta = { patientId: pacienteId, profissionalId, appointmentDate: horarioConcorrente };
   const rejeitada = await requisitar('/api/appointments/create', 'POST', {
-    ...novaConsulta, convenio: { codigoCobertura: 'COB-E2E', codigoTuss, autorizacaoId: vencida.id }
+    ...novaConsulta, convenio: { codigoCobertura: coberturaAtiva.codigo, codigoTuss, autorizacaoId: vencida.id }
   });
   assert.equal(rejeitada.status, 422, 'A API deve recusar a autorização vencida');
+  const semContrato = await requisitar('/api/appointments/create', 'POST', {
+    ...novaConsulta, convenio: { codigoCobertura: coberturaPendente.codigo, codigoTuss, solicitanteId: profissionalId }
+  });
+  assert.equal(semContrato.status, 404);
+  assert.match(semContrato.corpo.error, /Publique um contrato com tarifas válidas/);
 
   const particularId = await mudar('Paciente', particular.toUpperCase(), true);
   const simultaneas = await requisicoes([pacienteId, particularId].map(patientId => ({
@@ -635,6 +685,23 @@ async function executarJornada(t, { navegador, dia, ontem, xsd, codigoTuss, vers
   t.diagnostic('12/12 · Download pelo histórico, hash do arquivo e validação pelo XSD oficial.');
   await captura('xml-desktop');
 
+  await clicar('Configurações');
+  await clicar('Contratos e tarifas');
+  await clicar('Abrir contrato');
+  await clicar('Criar revisão');
+  await mudar('Código do prestador na operadora', '010102');
+  await clicar('Publicar revisão');
+  await ver('Esta vigência alcança faturamentos já registrados.');
+  assert.ok(await js(() => {
+    const form = document.querySelector('form.tiss-editar-contrato');
+    return form?.querySelector('.tiss-acao-final [role="alert"]') &&
+      form?.querySelector('input[name="codigoPrestador"]')?.value === '010102' &&
+      form?.querySelector('[data-campo-formulario="inicio"]')?.getAttribute('aria-invalid') === 'true';
+  }), 'Conflito de vigência deve preservar os campos e apontar a correção.');
+  assert.equal((await consultar(contratoUrl)).versao, 3);
+  assert.equal((await consultar('/api/tiss/lotes')).itens[0].lotes[0].arquivoSha256, lote.arquivoSha256);
+  await captura('revisao-bloqueada');
+
   for (const [largura, altura] of [[1440, 900], [768, 1024], [390, 844]]) {
     await abrir('/dashboard/faturamento-tiss');
     await ver('A faturar');
@@ -656,12 +723,23 @@ async function executarJornada(t, { navegador, dia, ontem, xsd, codigoTuss, vers
     assert.deepEqual([medidas.largura, medidas.altura], [largura, altura]);
     assert.ok(medidas.conteudo <= medidas.painel + 1, 'Overflow horizontal no painel TISS');
     await captura(`tiss-${largura}x${altura}`);
+    await js(() => document.querySelector('iframe').contentDocument.querySelector('#tiss-aba-configuracoes').click());
+    const cabem = await aguardar(() => js(() => {
+      const doc = document.querySelector('iframe')?.contentDocument;
+      const trilha = doc?.querySelector('.tiss-trilha-config');
+      if (trilha?.querySelectorAll('button').length !== 3) return null;
+      return { largura: trilha.clientWidth, conteudo: trilha.scrollWidth };
+    }), `configuracoes ${largura}x${altura}`);
+    assert.ok(cabem.conteudo <= cabem.largura + 1, 'Overflow horizontal nos grupos de configuração');
+    await captura(`configuracoes-${largura}x${altura}`);
   }
 
   await entrar(contas.outraClinica);
   const contextoIsolado = await consultar('/api/tiss/contexto');
   assert.notEqual(contextoIsolado.clinicaId, contexto.clinicaId);
   assert.deepEqual(contextoIsolado.capacidades.sort(), contexto.capacidades.sort());
+  assert.deepEqual((await consultar('/api/convenios/list')).convenios, []);
+  assert.deepEqual((await consultar('/api/tiss/convenios/vinculos')).itens, []);
   await abrir('/dashboard/patients');
   await ver('Nenhum paciente encontrado');
   await abrir('/dashboard/faturamento-tiss');
@@ -669,7 +747,7 @@ async function executarJornada(t, { navegador, dia, ontem, xsd, codigoTuss, vers
   await ver('Nenhum lote gerado');
   const inacessiveis = await requisicoes([
     { caminho: autorizacaoUrl },
-    { caminho: '/api/tiss/contratos/CON-E2E' },
+    { caminho: contratoUrl },
     { caminho: `/api/tiss/lotes/${emissao.id}/${lote.numero}/arquivo` },
     { caminho: `/api/appointments/${agendamentoId}/status`, metodo: 'PATCH', dados: { status: 'cancelado' } }
   ]);

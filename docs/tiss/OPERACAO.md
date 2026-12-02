@@ -26,9 +26,9 @@ Verificar desktop `1440x900`, tablet `768x1024` e celular `390x844`, incluindo r
 
 ## Fluxo pelo Dashboard
 
-1. Em **Minha Clínica**, abrir **Dados do prestador para o TISS**. Cadastrar faturadora e unidade com CNES. Em **Convênios vinculados**, criar ou escolher o convênio da clínica e selecionar a operadora oficial por nome ou registro ANS. Em **Contratos**, informar credenciamento, vigência, edição TUSS, tarifas e regras. Uma mudança de vigência ou credenciamento publica uma revisão.
+1. Em **Minha Clínica**, abrir **Dados do prestador para o TISS**. Preencher os três grupos **Dados da clínica**, **Convênios** e **Contratos e tarifas**. Cadastrar faturadora e unidade com CNES, vincular a operadora oficial pelo nome ou registro ANS e consultar seus contratos. Buscar os procedimentos TUSS pelo nome ou código, informar os valores e publicar. Uma configuração parcial pode permanecer como rascunho.
 2. Informar conselho, UF, número e CBO em **Credenciais e horários** da equipe. Configurar as faixas semanais para oferecer horários disponíveis na agenda. O motor usa o CBO do solicitante quando a conferência deixa o campo em branco. A prévia confere o código com o XSD da versão contratual.
-3. Em **Pacientes**, usar **Salvar e configurar convênios** ou abrir **Convênios e autorizações** de um cadastro existente. Criar uma cobertura por carteira e contrato. Registrar a autorização recebida da operadora com o procedimento e o saldo quando a regra exigir.
+3. Em **Pacientes**, usar **Salvar e configurar convênios** ou abrir **Convênios e autorizações** de um cadastro existente. Selecionar o convênio e preencher a carteira e a cobertura. A tela seleciona o contrato quando houver uma única opção elegível. Uma carteira pode ser salva com pendência comercial. Registrar a autorização recebida da operadora com o procedimento e o saldo quando a regra exigir.
 4. Na **Agenda**, escolher o paciente, profissional, modalidade e um horário disponível. Para jornada sem configuração, preencher o horário manualmente. Em convênio, selecionar cobertura e procedimento vigente. Informar a autorização quando exigida ou identificar o solicitante na dispensa.
 5. No prontuário, assinar a evolução e abrir **Confirmar procedimentos**. Conferir o vínculo com a agenda, data, procedimento e horários efetivamente executados. A confirmação fica acessível ao autor da evolução. O registro clínico e a assinatura continuam disponíveis durante falhas fiscais.
 6. Em **A faturar**, conferir os itens transferidos pelo servidor após a confirmação. A dispensa prevista no contrato gera a guia sem o bloco de autorização. Em **Execuções aguardando vínculo**, a conta autorizada pode retentar o plano da agenda ou escolher uma autorização válida. Corrigir condições clínicas e cadastrais na origem e complementar os campos da guia na conferência. Revisar, fechar e baixar o XML ou ZIP conforme a regra publicada.
@@ -44,12 +44,13 @@ Executar no Terminal do Mac, com **Permitir Automação Remota** ativado no menu
 ```sh
 cd "/Users/isacgomesdasilvajunior/Documents/project/SAAS_Doctor/backend" &&
 env -i PATH="$PATH" NODE_ENV=test TISS_UI_E2E=1 \
+  TISS_TEST_ANS_CSV="$HOME/Downloads/Relatorio_cadop.csv" \
   TISS_TEST_TUSS_ZIP="$HOME/Downloads/Padrao_TISS_Representacao_de_Conceitos_em_Saude_202609.zip" \
   TISS_TEST_XSD_ZIP="$HOME/Downloads/PadroTISSComunicao_202511.zip" \
   node --test --test-reporter=spec tests/tissOperacaoE2e.test.js
 ```
 
-O E2E usa um CSV sintético para executar o importador CADOP, a edição TUSS oficial e as contas e registros clínicos fictícios do cenário. O teste compara o XML baixado com o XSD oficial e registra capturas das etapas em `docs/tiss/evidencias/operacao-local/`.
+O E2E usa os catálogos públicos CADOP e TUSS oficiais e mantém contas, dados de carteirinha e registros clínicos sintéticos. O teste compara o XML baixado com o XSD oficial e escreve novas capturas em `docs/tiss/evidencias/operacao-refinada/`. As capturas da jornada anterior permanecem em `docs/tiss/evidencias/operacao-local/`.
 
 Em caso de falha, o terminal informa um diretório exclusivo em `backend/.cache/tiss-e2e/falha-*`. O arquivo `contexto.json` registra a última ação, a situação do alvo, eventual elemento sobreposto, código do WebDriver, status HTTP e validação dos campos do formulário. Com a sessão disponível, o teste também grava `screenshot.png` e `dom.txt`. Os valores de campos de credenciais são omitidos no DOM textual e no contexto do formulário. A captura ocorre antes do encerramento da sessão.
 
@@ -63,8 +64,12 @@ Na execução seguinte, o mantenedor confirmou as etapas 1 a 8, incluindo autori
 
 Na repetição de 1º de dezembro de 2026, passaram as etapas 1 a 10. O profissional sem permissões do painel TISS confirmou as evoluções assinadas com e sem convênio. A sessão autorizada apareceu automaticamente na fila, que excluiu o atendimento particular. Na etapa 11, foi arquivado um lote de uma guia de R$ 125,50 e a tentativa de duplicidade retornou 409. A execução parou ao consultar o contador da autorização. A conferência final e o download do XML permanecem pendentes. [Diagnóstico da contagem](AUDITORIA-OPERACIONAL.md#diagnóstico-da-contagem-após-o-fechamento)
 
-## Verificação desta etapa
+Na rodada posterior, o mantenedor confirmou **12 de 12 etapas** no Safari com MongoDB replica set descartável. O resultado foi um teste aprovado, zero falhas e zero ignorados, em **38,469 s**. O XML passou pelo XSD oficial, com prevenção de cobrança duplicada e isolamento entre clínicas. [Registro do refinamento](REFINAMENTO.md#evidência-da-jornada-anterior)
+
+## Verificação anterior ao refinamento
 
 - Backend com 154 testes aprovados, 0 falhas e três cenários opt-in. A suíte cobre publicação simulada dos catálogos, vínculo por clínica, carteira com acesso explícito, jornada e sobreposição, autorização vigente, revalidação do planejador e transferência idempotente.
 - Frontend com sete testes aprovados, build Vite isolado e lint aprovado nas superfícies novas e na agenda. O lint de `Patients.jsx` e `ClinicaOnboarding.jsx` ainda aponta problemas preexistentes.
-- O XSD oficial aceitou o XML sintético com e sem autorização e forneceu os códigos de CBO aceitos pela versão. O mantenedor confirmou o fechamento transacional no MongoDB real. O download no Safari e a medição com 50 guias aguardam validação.
+- O XSD oficial aceitou o XML sintético com e sem autorização e forneceu os códigos de CBO aceitos pela versão. O mantenedor confirmou o fechamento transacional no MongoDB real e, na rodada de 12 etapas acima, o download no Safari. A medição com 50 guias permanece pendente.
+
+Os resultados desta etapa de refinamento estão no [relatório de verificação](REFINAMENTO.md#verificação-deste-refinamento).

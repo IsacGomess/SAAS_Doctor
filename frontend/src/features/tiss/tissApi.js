@@ -16,7 +16,7 @@ export const consultarFila = (cursor, signal) => listar('/autorizacoes', { visao
 export const consultarLotes = (cursor, signal) => listar('/lotes', { limite: 25, cursor }, signal);
 export const preverLotes = selecao => dados(api.post(base + '/lotes/previsao', { selecao }));
 export const fecharLotes = entrada => dados(api.post(base + '/lotes', entrada));
-export const consultarCadastro = (caminho, cursor, signal) => listar(caminho, { limite: 25, cursor }, signal);
+export const consultarCadastro = (caminho, cursor, signal, filtro) => listar(caminho, { limite: 25, cursor, ...filtro }, signal);
 export const consultarOperadoras = (q, cursor, signal) => listar('/operadoras', { q: q || undefined, cursor, limite: 25 }, signal);
 export const consultarVinculos = signal => listarTodas('/convenios/vinculos', {}, signal);
 export const consultarConveniosClinica = async signal => (await api.get('/api/convenios/list', { signal })).data.convenios;
@@ -24,6 +24,8 @@ export const consultarClinicaCadastro = async signal => (await api.get('/api/cli
 export const criarConvenioClinica = async nome => (await api.post('/api/convenios/create', { nome })).data.convenio;
 export const consultarContrato = (codigo, versao, signal) =>
   listar('/contratos/' + encodeURIComponent(codigo), { versao }, signal);
+export const consultarContratosElegiveis = (convenioId, data, signal) =>
+  listar('/convenios/' + convenioId + '/contratos', { data }, signal);
 export const revisarContrato = (codigo, entrada) => dados(api.post(
   `${base}/contratos/${encodeURIComponent(codigo)}/revisoes`, entrada));
 export const criarCadastro = (caminho, entrada) => dados(api.post(base + caminho, entrada));
@@ -34,6 +36,7 @@ export const consultarCarteira = (pacienteId, codigo, versao, signal) => listar(
   `/pacientes/${pacienteId}/coberturas/${encodeURIComponent(codigo)}`, { versao, identificacao: 'carteira' }, signal);
 export const consultarAutorizacoes = (pacienteId, signal) => listarTodas('/autorizacoes', { pacienteId }, signal);
 export const consultarTermo = (codigo, versao, data, signal) => listar(`/tuss/22/${codigo}`, { versao, data }, signal);
+export const pesquisarProcedimentosTuss = (q, data, versao, signal) => listar('/tuss/22/pesquisa', { q, data, versao }, signal);
 export const consultarEdicoesTuss = signal => listar('/tuss/22', undefined, signal);
 export const consultarExecucoesPendentes = (cursor, signal) => listar('/execucoes/pendentes', { cursor, limite: 50 }, signal);
 export const vincularSessao = (autorizacaoId, entrada) => criarCadastro(`/autorizacoes/${autorizacaoId}/sessoes/assistencial`, entrada);

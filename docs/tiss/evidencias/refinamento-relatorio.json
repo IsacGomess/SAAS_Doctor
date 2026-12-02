@@ -1,0 +1,26 @@
+{
+  "contract": "../REFINAMENTO.md",
+  "targetViewports": ["1440x900", "768x1024", "390x844"],
+  "accessibility": { "status": "untested", "evidence": "A regressão verificou os vínculos de mensagens a campos conhecidos. A inspeção integral no Safari continua pendente." },
+  "responsive": { "status": "untested", "evidence": "A jornada real ampliada mede a grade nas três larguras. O sandbox bloqueou a porta local antes do início." },
+  "contentStates": {
+    "loading": { "status": "untested" },
+    "empty": { "status": "untested" },
+    "error": { "status": "pass", "evidence": "Ensaio do Safari com transporte simulado exibiu o alerta acima da repetição de fechamento." },
+    "partial": { "status": "untested" },
+    "success": { "status": "untested" },
+    "permission": { "status": "untested" }
+  },
+  "renderedEvidence": [],
+  "jornadaAnteriorRelatadaPeloMantenedor": {
+    "etapasConcluidas": 12,
+    "aprovados": 1,
+    "falhas": 0,
+    "ignorados": 0,
+    "duracaoMs": 38469,
+    "xsdOficial": true,
+    "prevencaoDeDuplicidade": true,
+    "isolamentoEntreClinicas": true,
+    "capturas": "operacao-local/"
+  }
+}

@@ -25,7 +25,7 @@ A conexão já verificada é reaproveitada pelo servidor. A inicialização padr
 
 Depois que o perfil verifica o destino de testes e provisiona as permissões, o backend consulta o relatório público de operadoras ativas da ANS (CADOP). O relatório é atualizado na inicialização quando a última consulta bem-sucedida tem pelo menos 24 horas. O backend preserva os seis dígitos do registro ANS, atualiza a operadora com o mesmo identificador e desativa as entradas anteriormente importadas que saíram do relatório. Os vínculos históricos continuam consultáveis por clínica. A aplicação mantém as operadoras já disponíveis se a consulta falhar. [Diretório oficial de operadoras ativas da ANS](https://dadosabertos.ans.gov.br/FTP/PDA/operadoras_de_plano_de_saude_ativas/)
 
-Em Configurações, selecione uma operadora do catálogo e associe-a a um convênio da clínica. A consulta aceita nome ou registro ANS. O vínculo é uma operação da clínica e requer permissão de configuração. Depois do vínculo, o contrato pode ser cadastrado. Se a rede bloquear o download e o catálogo estiver vazio, baixe o CSV oficial e informe seu caminho no perfil local. [Relatório CADOP da ANS](https://dadosabertos.ans.gov.br/FTP/PDA/operadoras_de_plano_de_saude_ativas/Relatorio_cadop.csv)
+Em Configurações, abra **Convênios**, pesquise pelo nome ou registro ANS e vincule a operadora diretamente à clínica. A operação requer permissão de configuração e reaproveita registros compatíveis da própria clínica. Depois do vínculo, o contrato pode ser cadastrado. Se a rede bloquear o download e o catálogo estiver vazio, baixe o CSV oficial e informe seu caminho no perfil local. [Relatório CADOP da ANS](https://dadosabertos.ans.gov.br/FTP/PDA/operadoras_de_plano_de_saude_ativas/Relatorio_cadop.csv)
 
 O relatório oficial usa a coluna `REGISTRO_OPERADORA`. O importador aceita também `REGISTRO_ANS` para compatibilidade com arquivos anteriores.
 
@@ -44,6 +44,6 @@ As falhas de preparação geram mensagens no terminal e permitem que o backend i
 
 ## Verificação
 
-Após iniciar o backend com `npm run dev`, use **Minha Clínica → Dados do prestador para o TISS → Operadoras ANS** e busque por `323080` para conferir a GEAP. Na sessão local autenticada, `GET /api/tiss/tuss/22` lista as edições publicadas da tabela 22. A edição esperada para este perfil é `202609`, com 5.969 termos no ZIP oficial.
+Após iniciar o backend com `npm run dev`, use **Minha Clínica → Dados do prestador para o TISS → Convênios** e busque por `323080` para conferir a GEAP. Na sessão local autenticada, `GET /api/tiss/tuss/22` lista as edições publicadas da tabela 22. O ZIP da edição `202609` contém 5.969 termos. Use **Contratos e tarifas** para pesquisar os procedimentos.
 
 Os testes da rotina de desenvolvimento usam dados sintéticos e MongoDB simulado. Verificam o bloqueio de chaves live, host ou base divergente, ausência dos marcadores de teste, marcadores de produção e revogação de concessão. Cobrem publicação idempotente do catálogo, consulta por clínica e uso da flag somente após o provisionamento. O processo padrão continua fora desse provisionamento. Os resultados atualizados e o comando para o MongoDB e Safari reais estão no [roteiro operacional](OPERACAO.md#e2e-com-mongodb-real).

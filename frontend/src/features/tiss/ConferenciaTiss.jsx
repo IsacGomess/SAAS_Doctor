@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { comprovarSessao } from './tissApi';
 import { dataBR, descreverPendencia, erroTiss } from './selecaoTiss';
 import { Aviso, Drawer, Icone } from './PainelTiss';
+import { ErroAcao } from './ErrosFormulario';
 
 const simNao = [['S', 'Sim'], ['N', 'Não']];
 const booleano = [['true', 'Sim'], ['false', 'Não']];
@@ -222,7 +223,8 @@ export function EditarGuia({ guia, complemento, problemas, selecionadas, podeCom
   }
 
   return <Drawer titulo={guia.pacienteNome ?? 'Paciente indisponível'} contexto={guia.dispensada ? 'Dispensa contratual' : `Autorização ${guia.numeroGuia}`}
-    fechar={fechar} rodape={<><button type="button" className="tiss-acao" onClick={fechar}>Voltar</button>
+    fechar={fechar} rodape={<><ErroAcao mensagem={erro} />
+      <button type="button" className="tiss-acao" onClick={fechar}>Voltar</button>
       <button form={idForm} className="tiss-acao tiss-primaria">Salvar dados da guia</button></>}>
     <dl className="tiss-fatos">
       <div><dt>Convênio</dt><dd>{guia.operadoraNome ?? 'Indisponível'}</dd></div>
@@ -259,7 +261,6 @@ export function EditarGuia({ guia, complemento, problemas, selecionadas, podeCom
     </Link>}
     <form id={idForm} onSubmit={gravar}>
       <h3>Dados da guia SP/SADT</h3>
-      {erro && <Aviso tom="erro">{erro}</Aviso>}
       <CamposGuia dados={dados} mudar={(campo, valor) => setDados(atual => ({ ...atual, [campo]: valor }))} problemas={problemas} />
       {guia.sessoes.map(sessao => <CamposSessao key={sessao.id} sessao={sessao} valor={linhas[sessao.id] ?? {}}
         profissionais={profissionais} mudar={(campo, valor) => setLinhas(atual => ({ ...atual,
