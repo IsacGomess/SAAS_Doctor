@@ -8,6 +8,7 @@ const {
 } = require('./tiss.models.js');
 const { AutorizacaoTiss } = require('./tiss.autorizacao.model.js');
 const { EmissaoTiss, GuardaEmissaoTiss, SequenciaEmissaoTiss } = require('./tiss.emissao.model.js');
+const { ExecucaoAssistencial } = require('../patients/execucao.model.js');
 
 const perfilSchema = z.object({
   TISS_DEV_ENABLED: z.literal('true'),
@@ -22,7 +23,7 @@ const hostsLocais = new Set(['localhost', '127.0.0.1', '::1']);
 const modelos = [
   ConcessaoTiss, OperadoraTiss, ConvenioOperadora, EntidadeFaturadoraTiss, UnidadeExecutanteTiss,
   ContratoTissVersao, CoberturaPacienteTiss, CatalogoTussTiss, TermoTussTiss, AutorizacaoTiss,
-  EmissaoTiss, GuardaEmissaoTiss, SequenciaEmissaoTiss
+  EmissaoTiss, GuardaEmissaoTiss, SequenciaEmissaoTiss, ExecucaoAssistencial
 ];
 const maioria = { writeConcern: { w: 'majority' } };
 
@@ -108,7 +109,7 @@ async function conceder(concessoes, escopo) {
   }
 }
 
-async function prepararTissDev(perfil, env) {
+async function prepararTissDev(perfil, env, prepararRecursos) {
   if (env.NODE_ENV !== 'development' || !/^(?:sk|rk)_test_\S+$/.test(env.STRIPE_SECRET_KEY ?? '')) {
     throw new ErroTissDev('O perfil TISS local exige NODE_ENV=development e uma chave Stripe de teste.');
   }
@@ -124,8 +125,8 @@ async function prepararTissDev(perfil, env) {
     if (banco.databaseName !== configuracao.data.TISS_DEV_MONGO_DB) {
       throw new ErroTissDev('O banco conectado não é o banco de testes configurado.');
     }
-    const nomes = ['users', 'clinicas', ...colecoesTeste, ...colecoesProducao];
-    const colecoes = await banco.listCollections({ name: { $in: nomes } }, { nameOnly: true }).toArray();
+    // O Atlas Flex pode rejeitar $in no filtro de listCollections.
+    const colecoes = await banco.listCollections({}, { nameOnly: true }).toArray();
     const existentes = new Set(colecoes.map(({ name }) => name));
     if (colecoesProducao.some(nome => existentes.has(nome))) {
       throw new ErroTissDev('O destino MongoDB contém coleções de pagamentos em modo produção.');
@@ -144,8 +145,15 @@ async function prepararTissDev(perfil, env) {
 
     await prepararColecoesTiss(banco);
     await conceder(concessoes, escopo);
+    if (prepararRecursos) await prepararRecursos(banco, perfil, env);
     return cliente;
   } catch (erro) {
+    console.error('[TISS dev] Diagnóstico:', {
+    nome: erro.name,
+    codigo: erro.code,
+    mensagem: erro.message,
+    causa: erro.cause?.message
+    });
     await cliente.close().catch(() => {});
     if (erro instanceof ErroTissDev) throw erro;
     throw new ErroTissDev('Não foi possível provisionar o TISS no banco de testes. Confira a conexão, as permissões e os índices locais.');

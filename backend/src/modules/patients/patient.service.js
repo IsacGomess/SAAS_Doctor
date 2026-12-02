@@ -310,12 +310,24 @@ class PatientService {
         });
     }
 
-    async getEvolutions(patientId) {
-        return await Evolution.find({ patientId })
+    async getEvolutions(patientId, contextoConfirmacao) {
+        const consulta = Evolution.find({ patientId })
             .populate('belongsTo', 'name registroProf')
             .populate('canceledBy', 'name registroProf')
             .populate('signingRecord.recordedBy', 'name registroProf')
             .sort({ createdAt: -1 });
+        if (!contextoConfirmacao) return consulta;
+
+        const evolucoes = await consulta.select('+clinicaId');
+        return evolucoes.map(evolucao => {
+            const { clinicaId, ...dados } = evolucao.toJSON();
+            const autor = dados.belongsTo?._id ?? dados.belongsTo;
+            const assinadaEm = dados.signingRecord?.completedAt;
+            const podeConfirmarExecucao = String(clinicaId) === String(contextoConfirmacao.clinicaId) &&
+                String(autor) === String(contextoConfirmacao.executanteId) && dados.canceled !== true &&
+                dados.signingRecord?.completed === true && assinadaEm instanceof Date && Number.isFinite(assinadaEm.getTime());
+            return { ...dados, podeConfirmarExecucao };
+        });
     }
 
     // --- MÉTODOS DE PRESCRIÇÃO (RECEITAS) ---

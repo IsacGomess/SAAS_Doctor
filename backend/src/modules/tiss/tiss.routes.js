@@ -9,10 +9,12 @@ const criarRotasConfiguracao = require('./tiss.config.routes.js');
 const criarRotasAutorizacao = require('./tiss.autorizacao.routes.js');
 const criarRotasAssistenciais = require('./tiss.assistencial.routes.js');
 const criarRotasEmissao = require('./tiss.emissao.routes.js');
-const { id: objectId, requestId, validar } = require('./tiss.http.js');
-const { ErroTiss, obterCapacidades, listarOperadoras, consultarVinculo, criarVinculo } = require('./tiss.service.js');
+const { id: objectId, dia, requestId, pagina, validar, leitura } = require('./tiss.http.js');
+const { consultarPlanejamento } = require('./tiss.agenda.js');
+const { ErroTiss, obterCapacidades, listarOperadoras, listarVinculos, consultarVinculo, criarVinculo } = require('./tiss.service.js');
 
 const operadorasQuery = z.strictObject({
+  q: z.string().trim().max(80).refine(valor => !/[\x00-\x1f\x7f]/.test(valor)).optional(),
   cursor: z.string().regex(/^\d{6}$/).optional(),
   limite: z.string().regex(/^(?:[1-9]|[1-4]\d|50)$/).transform(Number).optional()
 });
@@ -77,6 +79,10 @@ function createTissRoutes({ enabled = () => process.env.TISS_ENABLED === 'true' 
     res.json({ success: true, data });
   });
 
+  routes.get('/convenios/vinculos', exigirConfiguracao, async (req, res) => {
+    leitura(res, await listarVinculos(req.tiss.clinicaId, validar(pagina, req.query)));
+  });
+
   routes.get('/convenios/:convenioId/vinculo', async (req, res) => {
     const data = await consultarVinculo(req.tiss.clinicaId, validar(objectId, req.params.convenioId));
     res.json({ success: true, data });
@@ -90,6 +96,10 @@ function createTissRoutes({ enabled = () => process.env.TISS_ENABLED === 'true' 
   });
 
   routes.use(criarRotasConfiguracao(exigirConfiguracao));
+  routes.get('/pacientes/:pacienteId/planejamento', exigirAutorizacoes, async (req, res) => {
+    const { data } = validar(z.strictObject({ data: dia }), req.query);
+    leitura(res, await consultarPlanejamento(req.tiss.clinicaId, validar(objectId, req.params.pacienteId), data));
+  });
   routes.use('/autorizacoes', criarRotasAutorizacao(exigirAutorizacoes, exigirEmissao));
   routes.use('/execucoes', exigirAutorizacoes, criarRotasAssistenciais());
   routes.use('/lotes', exigirEmissao, criarRotasEmissao(exigirDownload));

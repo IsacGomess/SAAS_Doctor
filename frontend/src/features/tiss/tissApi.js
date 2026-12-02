@@ -17,10 +17,54 @@ export const consultarLotes = (cursor, signal) => listar('/lotes', { limite: 25,
 export const preverLotes = selecao => dados(api.post(base + '/lotes/previsao', { selecao }));
 export const fecharLotes = entrada => dados(api.post(base + '/lotes', entrada));
 export const consultarCadastro = (caminho, cursor, signal) => listar(caminho, { limite: 25, cursor }, signal);
+export const consultarOperadoras = (q, cursor, signal) => listar('/operadoras', { q: q || undefined, cursor, limite: 25 }, signal);
+export const consultarVinculos = signal => listarTodas('/convenios/vinculos', {}, signal);
+export const consultarConveniosClinica = async signal => (await api.get('/api/convenios/list', { signal })).data.convenios;
+export const consultarClinicaCadastro = async signal => (await api.get('/api/clinics/me', { signal })).data.clinica;
+export const criarConvenioClinica = async nome => (await api.post('/api/convenios/create', { nome })).data.convenio;
 export const consultarContrato = (codigo, versao, signal) =>
   listar('/contratos/' + encodeURIComponent(codigo), { versao }, signal);
 export const revisarContrato = (codigo, entrada) => dados(api.post(
   `${base}/contratos/${encodeURIComponent(codigo)}/revisoes`, entrada));
+export const criarCadastro = (caminho, entrada) => dados(api.post(base + caminho, entrada));
+export const consultarPlanejamento = (pacienteId, data, signal) =>
+  listar(`/pacientes/${pacienteId}/planejamento`, { data }, signal);
+export const consultarCoberturas = (pacienteId, signal) => listarTodas(`/pacientes/${pacienteId}/coberturas`, {}, signal);
+export const consultarCarteira = (pacienteId, codigo, versao, signal) => listar(
+  `/pacientes/${pacienteId}/coberturas/${encodeURIComponent(codigo)}`, { versao, identificacao: 'carteira' }, signal);
+export const consultarAutorizacoes = (pacienteId, signal) => listarTodas('/autorizacoes', { pacienteId }, signal);
+export const consultarTermo = (codigo, versao, data, signal) => listar(`/tuss/22/${codigo}`, { versao, data }, signal);
+export const consultarEdicoesTuss = signal => listar('/tuss/22', undefined, signal);
+export const consultarExecucoesPendentes = (cursor, signal) => listar('/execucoes/pendentes', { cursor, limite: 50 }, signal);
+export const vincularSessao = (autorizacaoId, entrada) => criarCadastro(`/autorizacoes/${autorizacaoId}/sessoes/assistencial`, entrada);
+export const registrarDispensa = (evolucaoId, entrada) => criarCadastro(`/execucoes/${evolucaoId}/dispensa`, entrada);
+export const profissionaisDaAgenda = async signal => (await api.get('/api/appointments/profissionais', { signal })).data.profissionais;
+export const confirmarExecucao = (pacienteId, evolucaoId, entrada) => dados(api.post(
+  `/api/patients/${pacienteId}/evolutions/${evolucaoId}/execucao`, entrada));
+export async function consultarExecucaoClinica(pacienteId, evolucaoId, signal) {
+  try {
+    return await dados(api.get(`/api/patients/${pacienteId}/evolutions/${evolucaoId}/execucao`, { signal }));
+  } catch (erro) {
+    if (erro.response?.data?.code === 'EXECUCAO_NAO_ENCONTRADA') return null;
+    throw erro;
+  }
+}
+
+export async function listarTodas(caminho, params, signal) {
+  const itens = [];
+  let cursor;
+  do {
+    const resposta = await listar(caminho, { ...params, cursor, limite: 50 }, signal);
+    itens.push(...resposta.itens);
+    cursor = resposta.proximoCursor;
+  } while (cursor);
+  return itens;
+}
+
+export function salvarCobertura(pacienteId, codigo, entrada) {
+  const caminho = `/pacientes/${pacienteId}/coberturas`;
+  return criarCadastro(codigo ? `${caminho}/${encodeURIComponent(codigo)}/revisoes` : caminho, entrada);
+}
 export const comprovarSessao = (autorizacaoId, sessaoId, entrada) =>
   dados(api.post(`${base}/autorizacoes/${autorizacaoId}/sessoes/${sessaoId}/comprovacao`, entrada));
 

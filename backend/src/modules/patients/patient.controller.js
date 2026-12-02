@@ -1,5 +1,6 @@
 const { ZodError } = require('zod');
 const PatientService = require('./patient.service.js');
+const { profissionalPodeConfirmarExecucao } = require('./execucao.service.js');
 const Appointment = require('../appointments/appointment.model.js');
 const PatientCharge = require('./patient-financial.model.js');
 const {
@@ -336,10 +337,13 @@ exports.getEvolutions = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Paciente não encontrado' });
     }
 
-    const evolutions = await PatientService.getEvolutions(patientId);
+    const contextoConfirmacao = profissionalPodeConfirmarExecucao(req.clinicaId, req.user) &&
+      String(patient.clinicaId) === String(req.clinicaId) ? { clinicaId: req.clinicaId, executanteId: req.userId } : null;
+    const evolutions = await PatientService.getEvolutions(patientId, contextoConfirmacao);
     if (!evolutions || evolutions.length === 0) {
       return res.status(404).json({ success: true, message: 'Nenhuma evolução encontrada' });
     }
+    res.set('Cache-Control', 'private, no-store');
     return res.status(200).json({ success: true, count: evolutions.length, evolutions });
   } catch (error) {
     if (error instanceof ZodError) {

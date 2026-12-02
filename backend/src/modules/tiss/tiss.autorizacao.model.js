@@ -19,6 +19,7 @@ const auditoria = new Schema({
   atorId: objetoId('User'),
   chave: { type: String, required: true },
   hash: { type: String, required: true, match: /^[0-9a-f]{64}$/ },
+  origem: { type: String, enum: ['agenda'] },
   registradoEm: { type: Date, required: true }
 }, subdoc);
 
@@ -78,8 +79,9 @@ const schema = new Schema({
   contratoVersao: inteiroPositivo,
   catalogoTussVersao: { type: String, required: true, match: versaoTuss },
   numeroGuia: { type: String, required: true, maxlength: 20 },
+  dispensada: { type: Boolean, immutable: true },
   senhaCifrada: { type: segredo, select: false },
-  dataAutorizacao: dia,
+  dataAutorizacao: { ...dia, required() { return !this.dispensada; } },
   vigencia: { type: vigencia, required: true },
   procedimentos: { type: [procedimento], required: true, validate: procedimentosValidos },
   auditoria: { type: auditoria, required: true, select: false },

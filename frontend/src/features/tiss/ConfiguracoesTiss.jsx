@@ -1,86 +1,28 @@
-import { useCallback, useRef, useState } from 'react';
-import { consultarCadastro, consultarContrato, revisarContrato } from './tissApi';
+import { useCallback, useState } from 'react';
+import { consultarCadastro, consultarContrato, consultarEdicoesTuss, consultarVinculos } from './tissApi';
 import { dataBR, erroTiss, momentoBR, valorBR } from './selecaoTiss';
 import { Aviso, Drawer, Estado, Icone } from './PainelTiss';
 import { useConsultaTiss } from './useConsultaTiss';
+import { FormularioContrato, FormularioPrestador } from './FormulariosConfigTiss';
+import { CatalogoOperadorasTiss, VinculosOperadorasTiss } from './VinculosOperadorasTiss';
 
 const cadastros = [
-  ['/contratos', 'Contratos'], ['/entidades-faturadoras', 'Faturadoras'],
-  ['/unidades-executantes', 'Unidades executantes'], ['/operadoras', 'Operadoras ANS']
-];
-const regras = [
-  ['agruparPorCompetencia', 'Separar competências'], ['separarSeriados', 'Separar seriados'],
-  ['exigirSeriadoCompleto', 'Exigir série completa'], ['guiaUnicaPorAutorizacao', 'Uma guia por autorização'],
-  ['exigirComprovacao', 'Exigir comprovação'], ['permitirValorZero', 'Permitir tarifa zero'],
-  ['exigirAssinaturaDigital', 'Exigir assinatura digital']
+  ['/entidades-faturadoras', 'Faturadoras'], ['/unidades-executantes', 'Unidades executantes'],
+  ['/operadoras', 'Operadoras ANS'], ['/convenios/vinculos', 'Convênios vinculados'],
+  ['/contratos', 'Contratos']
 ];
 
-function RevisaoContrato({ contrato, salvo, cancelar }) {
-  const [busy, setBusy] = useState(false);
-  const [erro, setErro] = useState('');
-  const tentativa = useRef(null);
-
-  async function publicar(evento) {
-    evento.preventDefault();
-    if (busy) return;
-    const form = new FormData(evento.currentTarget);
-    const { operadoraId, entidadeFaturadoraId, unidadeExecutanteId, comunicacao, ativo, catalogoTussVersao, tarifas, versao } = contrato;
-    const entrada = {
-      operadoraId, entidadeFaturadoraId, unidadeExecutanteId, comunicacao, ativo,
-      codigoPrestador: form.get('codigoPrestador').trim(), formatoRemessa: form.get('formato'),
-      limiteGuias: Number(form.get('limiteGuias')), vigencia: { inicio: form.get('inicio'), fim: form.get('fim') || null },
-      regras: {
-        autorizacao: contrato.regras.autorizacao, ...Object.fromEntries(regras.map(([chave]) => [chave, form.has(chave)])),
-        ...(contrato.regras.prazoEnvioDias ? { prazoEnvioDias: contrato.regras.prazoEnvioDias } : {}),
-        ...(contrato.regras.limiteArquivoBytes ? { limiteArquivoBytes: contrato.regras.limiteArquivoBytes } : {})
-      },
-      catalogoTussVersao: catalogoTussVersao ?? undefined,
-      tarifas: tarifas.map(({ exigeAutorizacao, ...tarifa }) => ({ ...tarifa, ...(exigeAutorizacao !== null ? { exigeAutorizacao } : {}) })),
-      expectedRevision: versao
-    };
-    if (entrada.vigencia.fim && entrada.vigencia.fim <= entrada.vigencia.inicio) {
-      setErro('O fim precisa ser posterior ao início da vigência.');
-      return;
-    }
-    const impressao = JSON.stringify(entrada);
-    if (tentativa.current?.impressao !== impressao) tentativa.current = { impressao, requestId: crypto.randomUUID() };
-    setBusy(true);
-    setErro('');
-    try {
-      await revisarContrato(contrato.codigo, { ...entrada, requestId: tentativa.current.requestId });
-      salvo();
-    } catch (falha) {
-      setErro(erroTiss(falha, 'Não foi possível publicar a revisão.'));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return <form onSubmit={publicar} className="tiss-editar-contrato">
-    <h3>Nova revisão contratual</h3>
-    <p>Informe quando as alterações entram em vigor. Revise o credenciamento antes de publicar.</p>
-    {erro && <Aviso tom="erro">{erro}</Aviso>}
-    <div className="tiss-grade-form">
-      <label className="tiss-campo">Início da vigência<input type="date" name="inicio" required min={contrato.vigenciaDeclarada.inicio} /></label>
-      <label className="tiss-campo">Fim da vigência<input type="date" name="fim" defaultValue={contrato.vigenciaDeclarada.fim ?? ''} /></label>
-      <label className="tiss-campo">Código do prestador<input name="codigoPrestador" required maxLength={14} defaultValue={contrato.codigoPrestador} /></label>
-      <label className="tiss-campo">Formato da remessa<select name="formato" defaultValue={contrato.formatoRemessa}>
-        <option value="xml">XML</option><option value="zip">ZIP</option></select></label>
-      <label className="tiss-campo">Limite de guias<input name="limiteGuias" type="number" min={1} max={100} required defaultValue={contrato.limiteGuias} /></label>
-    </div>
-    <fieldset className="tiss-regras">
-      <legend>Regras da remessa</legend>
-      {regras.map(([chave, rotulo]) => <label className="tiss-check-linha" key={chave}>
-        <input type="checkbox" name={chave} defaultChecked={contrato.regras[chave] === true} /> {rotulo}
-      </label>)}
-    </fieldset>
-    <div className="tiss-form-acoes">
-      <button type="button" className="tiss-acao" onClick={cancelar} disabled={busy}>Cancelar revisão</button>
-      <button className="tiss-acao tiss-primaria" disabled={busy}>{busy ? 'Publicando…' : 'Publicar revisão'}</button>
-    </div>
-  </form>;
+async function consultarPreparacao(signal) {
+  const resultados = await Promise.allSettled([
+    consultarCadastro('/entidades-faturadoras', undefined, signal).then(pagina => pagina.itens.length > 0),
+    consultarCadastro('/unidades-executantes', undefined, signal).then(pagina => pagina.itens.some(item => item.cnes) || Boolean(pagina.proximoCursor)),
+    consultarCadastro('/operadoras', undefined, signal).then(pagina => pagina.itens.length > 0),
+    consultarVinculos(signal).then(itens => itens.some(item => item.convenioAtivo && item.operadoraAtiva)),
+    consultarCadastro('/contratos', undefined, signal).then(pagina => pagina.itens.length > 0),
+    consultarEdicoesTuss(signal).then(edicoes => edicoes.length > 0)
+  ]);
+  return resultados.map(item => item.status === 'fulfilled' ? item.value : undefined);
 }
-
 function DetalheContrato({ alvo, fechar, atualizar }) {
   const carregar = useCallback(signal => consultarContrato(alvo.codigo, alvo.versao, signal), [alvo.codigo, alvo.versao]);
   const { dados, carregando, erro, recarregar } = useConsultaTiss(carregar);
@@ -101,7 +43,7 @@ function DetalheContrato({ alvo, fechar, atualizar }) {
         <div><dt>Limite por lote</dt><dd>{dados.limiteOperacionalGuias} guias</dd></div>
         <div><dt>Edição TUSS</dt><dd>{dados.catalogoTussVersao ?? 'Não definida'}</dd></div>
       </dl>
-      {editar ? <RevisaoContrato contrato={dados} cancelar={() => setEditar(false)}
+      {editar ? <FormularioContrato contrato={dados} cancelar={() => setEditar(false)}
         salvo={() => { setEditar(false); recarregar(); atualizar(); }} /> : <>
         {dados.regras && !alvo.versao && <button className="tiss-acao" onClick={() => setEditar(true)}><Icone nome="pencil" /> Criar revisão</button>}
         <h3>Tarifas contratuais</h3>
@@ -114,15 +56,18 @@ function DetalheContrato({ alvo, fechar, atualizar }) {
   </Drawer>;
 }
 
-function ListaCadastro({ caminho, alvo, setAlvo }) {
+function ListaCadastro({ caminho, alvo, setAlvo, clinica, aoAlterar }) {
   const carregar = useCallback(signal => consultarCadastro(caminho, undefined, signal), [caminho]);
   const pagina = useConsultaTiss(carregar);
   const [extra, setExtra] = useState(null);
   const [buscando, setBuscando] = useState(false);
   const [erroMais, setErroMais] = useState('');
+  const [novo, setNovo] = useState(false);
+  const [mensagem, setMensagem] = useState('');
   const dadosExtras = extra?.versao === pagina.versao ? extra : null;
   const itens = [...(pagina.dados?.itens ?? []), ...(dadosExtras?.itens ?? [])];
   const cursor = dadosExtras ? dadosExtras.cursor : pagina.dados?.proximoCursor;
+  const atualizar = () => { pagina.recarregar(); aoAlterar(); };
 
   async function carregarMais() {
     if (!cursor || buscando) return;
@@ -139,6 +84,15 @@ function ListaCadastro({ caminho, alvo, setAlvo }) {
   }
 
   return <>
+    {mensagem && <Aviso tom="sucesso">{mensagem}</Aviso>}
+    {!novo && caminho !== '/operadoras' && <button type="button" className="tiss-acao tiss-primaria mb-3"
+      onClick={() => { setNovo(true); setMensagem(''); }}>
+      <Icone nome="plus-lg" /> {caminho === '/contratos' ? 'Novo contrato' : caminho === '/entidades-faturadoras' ? 'Nova faturadora' : 'Nova unidade'}
+    </button>}
+    {novo && (caminho === '/contratos' ? <FormularioContrato cancelar={() => setNovo(false)}
+      salvo={() => { setNovo(false); setMensagem('Contrato registrado.'); atualizar(); }} />
+      : <FormularioPrestador caminho={caminho} clinica={clinica} cancelar={() => setNovo(false)}
+        salvo={() => { setNovo(false); setMensagem('Cadastro registrado.'); atualizar(); }} />)}
     {pagina.carregando && <Estado titulo="Carregando configurações" carregando />}
     {pagina.erro && <Estado titulo="Não foi possível carregar a configuração" icone="exclamation-circle"
       acao={<button className="tiss-acao" onClick={pagina.recarregar}>Tentar novamente</button>}>
@@ -160,20 +114,35 @@ function ListaCadastro({ caminho, alvo, setAlvo }) {
     {cursor && <div className="tiss-carregar"><button className="tiss-acao" onClick={carregarMais} disabled={buscando}>
       {buscando ? 'Carregando…' : 'Carregar mais cadastros'}
     </button></div>}
-    {alvo && <DetalheContrato key={`${alvo.codigo}-${alvo.versao ?? 'atual'}`} alvo={alvo} fechar={() => setAlvo(null)} atualizar={pagina.recarregar} />}
+    {alvo && <DetalheContrato key={`${alvo.codigo}-${alvo.versao ?? 'atual'}`} alvo={alvo} fechar={() => setAlvo(null)} atualizar={atualizar} />}
   </>;
 }
 
-export function ConfiguracoesTiss({ inicial }) {
-  const [caminho, setCaminho] = useState('/contratos');
+export function ConfiguracoesTiss({ inicial, clinica, cadastroInicial = '/contratos' }) {
+  const [caminho, setCaminho] = useState(cadastroInicial);
   const [alvo, setAlvo] = useState(inicial ? { codigo: inicial } : null);
+  const preparacao = useConsultaTiss(consultarPreparacao);
+  const primeiraFalta = preparacao.dados?.slice(0, cadastros.length).findIndex(valor => valor === false);
+  const selecionar = valor => { setCaminho(valor); setAlvo(null); };
   return <div className="tiss-superficie">
     <header className="tiss-secao-topo">
       <div><h2>Configurações TISS</h2><p>Cadastros da clínica, vigências e regras para emissão.</p></div>
-      <label className="tiss-campo">Cadastro<select value={caminho} onChange={evento => { setCaminho(evento.target.value); setAlvo(null); }}>
+      <label className="tiss-campo">Cadastro<select value={caminho} onChange={evento => selecionar(evento.target.value)}>
         {cadastros.map(([valor, rotulo]) => <option key={valor} value={valor}>{rotulo}</option>)}
       </select></label>
     </header>
-    <ListaCadastro key={caminho} caminho={caminho} alvo={alvo} setAlvo={setAlvo} />
+    <nav aria-label="Preparação do faturamento" className="tiss-trilha-config">
+      {cadastros.map(([valor, rotulo], indice) => <button type="button" className="tiss-acao" key={valor}
+        aria-current={caminho === valor ? 'step' : undefined} onClick={() => selecionar(valor)}>
+        <Icone nome={preparacao.dados?.[indice] === true ? 'check-circle' : 'circle'} /> {rotulo}
+      </button>)}
+    </nav>
+    {primeiraFalta >= 0 && caminho !== cadastros[primeiraFalta][0] && <Aviso>
+      Próxima etapa <button className="tiss-link" onClick={() => selecionar(cadastros[primeiraFalta][0])}>{cadastros[primeiraFalta][1]}</button>
+    </Aviso>}
+    {preparacao.dados?.at(-1) === false && <Aviso>Confira a publicação da tabela TUSS antes de cadastrar tarifas.</Aviso>}
+    {caminho === '/operadoras' ? <CatalogoOperadorasTiss /> : caminho === '/convenios/vinculos'
+      ? <VinculosOperadorasTiss aoAlterar={preparacao.recarregar} />
+      : <ListaCadastro key={caminho} caminho={caminho} alvo={alvo} setAlvo={setAlvo} clinica={clinica} aoAlterar={preparacao.recarregar} />}
   </div>;
 }

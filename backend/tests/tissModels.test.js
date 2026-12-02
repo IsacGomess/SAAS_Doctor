@@ -167,6 +167,7 @@ test('listagem usa a projeção mínima de Mongo para calcular saldos sem carreg
   assert.deepEqual(Object.keys(opcoes.projection).filter(campo => campo.startsWith('eventos.')).sort(), [
     'eventos.codigoTuss', 'eventos.sessaoId', 'eventos.tipo'
   ]);
+  assert.deepEqual(Object.keys(opcoes.projection).filter(campo => campo.startsWith('emissoes')), ['emissoes.sessaoId']);
   assert.equal(opcoes.projection.senhaCifrada, undefined);
   assert.equal(opcoes.projection['auditoria.hash'], undefined);
 });

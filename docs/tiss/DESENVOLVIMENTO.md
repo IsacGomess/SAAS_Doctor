@@ -21,8 +21,29 @@ O perfil confere o host e o nome do banco definidos na URI antes de conectar. De
 
 A conexão já verificada é reaproveitada pelo servidor. A inicialização padrão `npm start` usa `src/server.js` e segue a flag `TISS_ENABLED` e as concessões explícitas. O perfil local é processado exclusivamente por `npm run dev`. Para desligar a ativação automática, use `TISS_DEV_ENABLED=false` e reinicie o backend. As concessões já gravadas continuam sujeitas às regras do módulo.
 
-Dados de faturamento, catálogo TUSS, XSD e chaves de arquivo continuam com os requisitos do motor. A ativação local provisiona índices e permissões. [Provisionamento do motor SP/SADT](MOTOR.md#provisionamento-local-e-teste)
+## Catálogo de operadoras e recursos do motor
+
+Depois que o perfil verifica o destino de testes e provisiona as permissões, o backend consulta o relatório público de operadoras ativas da ANS (CADOP). O relatório é atualizado na inicialização quando a última consulta bem-sucedida tem pelo menos 24 horas. O backend preserva os seis dígitos do registro ANS, atualiza a operadora com o mesmo identificador e desativa as entradas anteriormente importadas que saíram do relatório. Os vínculos históricos continuam consultáveis por clínica. A aplicação mantém as operadoras já disponíveis se a consulta falhar. [Diretório oficial de operadoras ativas da ANS](https://dadosabertos.ans.gov.br/FTP/PDA/operadoras_de_plano_de_saude_ativas/)
+
+Em Configurações, selecione uma operadora do catálogo e associe-a a um convênio da clínica. A consulta aceita nome ou registro ANS. O vínculo é uma operação da clínica e requer permissão de configuração. Depois do vínculo, o contrato pode ser cadastrado. Se a rede bloquear o download e o catálogo estiver vazio, baixe o CSV oficial e informe seu caminho no perfil local. [Relatório CADOP da ANS](https://dadosabertos.ans.gov.br/FTP/PDA/operadoras_de_plano_de_saude_ativas/Relatorio_cadop.csv)
+
+O relatório oficial usa a coluna `REGISTRO_OPERADORA`. O importador aceita também `REGISTRO_ANS` para compatibilidade com arquivos anteriores.
+
+O backend também procura em Downloads o ZIP oficial TUSS 202609 e o ZIP de comunicação 202511. Com Python 3 disponível, publica a tabela 22 após verificar a edição e a quantidade de termos e prepara o XSD 04.03.00 em cache privado. A emissão usa o `xmllint` e o XSD conferido. Informe caminhos diferentes no perfil local quando necessário. [Provisionamento do motor SP/SADT](MOTOR.md#provisionamento-local-e-teste)
+
+```dotenv
+TISS_DEV_ANS_CSV=/caminho/Relatorio_cadop.csv
+TISS_DEV_ANS_ATUALIZAR=true
+TISS_DEV_TUSS_ZIP=/caminho/Padrao_TISS_Representacao_de_Conceitos_em_Saude_202609.zip
+TISS_DEV_XSD_ZIP=/caminho/PadroTISSComunicao_202511.zip
+```
+
+As quatro opções são facultativas. Retire o caminho do CSV após o uso para voltar à consulta direta à ANS. Use `TISS_DEV_ANS_ATUALIZAR` quando precisar antecipar a atualização. Os valores explícitos de `TISS_XSD_DIR`, `TISS_ARQUIVO_KEY` e `TISS_AUTORIZACAO_KEY` têm prioridade. Para um destino de testes sem material cifrado, o perfil gera as chaves faltantes em arquivos com permissão `0600` na pasta ignorada `backend/.cache/tiss-dev/`, separados pelo destino. Guarde as chaves locais para manter o acesso às emissões e autorizações cifradas. Em um banco de testes com dados cifrados anteriores, informe a chave original se ela estiver ausente no cache.
+
+As falhas de preparação geram mensagens no terminal e permitem que o backend inicie. A importação do catálogo global ocorre na rotina de manutenção do perfil verificado. A API de clínica oferece busca e vinculação.
 
 ## Verificação
 
-A suíte passou com 139 testes do backend e 7 do frontend, sem falhas. A execução separada do teste opt-in com MongoDB descartável foi bloqueada pelo sandbox ao abrir a porta de loopback (`EPERM`). Os 22 cenários da rotina de desenvolvimento usaram dados sintéticos e MongoDB simulado. Eles confirmaram rejeição de produção e chaves live antes da conexão, zero gravações em destino divergente, sem as coleções de teste ou com coleções live, preservação da revogação em corrida, isolamento por clínica, idempotência e ativação da flag somente após o provisionamento. O teste do processo padrão confirmou que ele mantém o provisionador fora da inicialização.
+Após iniciar o backend com `npm run dev`, use **Minha Clínica → Dados do prestador para o TISS → Operadoras ANS** e busque por `323080` para conferir a GEAP. Na sessão local autenticada, `GET /api/tiss/tuss/22` lista as edições publicadas da tabela 22. A edição esperada para este perfil é `202609`, com 5.969 termos no ZIP oficial.
+
+Os testes da rotina de desenvolvimento usam dados sintéticos e MongoDB simulado. Verificam o bloqueio de chaves live, host ou base divergente, ausência dos marcadores de teste, marcadores de produção e revogação de concessão. Cobrem publicação idempotente do catálogo, consulta por clínica e uso da flag somente após o provisionamento. O processo padrão continua fora desse provisionamento. Os resultados atualizados e o comando para o MongoDB e Safari reais estão no [roteiro operacional](OPERACAO.md#e2e-com-mongodb-real).

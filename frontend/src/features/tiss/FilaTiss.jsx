@@ -6,6 +6,7 @@ import { Aviso, Drawer, Estado, Icone } from './PainelTiss';
 import { DadosEmComum, EditarGuia, Pendencias } from './ConferenciaTiss';
 import { LotesArquivados } from './LotesTiss';
 import { useConsultaTiss } from './useConsultaTiss';
+import { ExecucoesPendentesTiss } from './ExecucoesPendentesTiss';
 
 const primeiraPagina = signal => consultarFila(undefined, signal);
 const opcoes = mapa => [...mapa].filter(([, nome]) => nome).sort((a, b) => a[1].localeCompare(b[1], 'pt-BR'));
@@ -70,7 +71,7 @@ function ResumoPrevia({ previa, guias, abrirGuia }) {
         if (valida) return <li key={guia.id}><details className="tiss-previa-guia">
           <summary>
             <span><strong>{guia.pacienteNome ?? 'Paciente indisponível'}</strong>
-              <small>Autorização {guia.numeroGuia} · {prontas.length} {prontas.length === 1 ? 'guia' : 'guias'}</small></span>
+              <small>{guia.dispensada ? 'Dispensa contratual' : `Autorização ${guia.numeroGuia}`} · {prontas.length} {prontas.length === 1 ? 'guia' : 'guias'}</small></span>
             <strong>{valorBR(prontas.reduce((valor, item) => valor + item.valorCentavos, 0))}</strong>
             <Icone nome="chevron-down" />
           </summary>
@@ -83,7 +84,7 @@ function ResumoPrevia({ previa, guias, abrirGuia }) {
         return <li key={guia.id}>
           <div className="tiss-linha-previa">
             <div><strong>{guia.pacienteNome ?? 'Paciente indisponível'}</strong>
-              <small>Autorização {guia.numeroGuia}</small></div>
+              <small>{guia.dispensada ? 'Dispensa contratual' : `Autorização ${guia.numeroGuia}`}</small></div>
             <button className="tiss-link" onClick={() => abrirGuia(guia.id)}>{problemas.length ? 'Corrigir' : 'Conferir'}</button>
           </div>
           <Pendencias itens={problemas} sessoes={guia.sessoes} />
@@ -95,6 +96,7 @@ function ResumoPrevia({ previa, guias, abrirGuia }) {
 
 export function FilaTiss({ podeBaixar, podeComprovar, abrirLotes, abrirContrato }) {
   const fila = useConsultaTiss(primeiraPagina);
+  const [atualizacao, setAtualizacao] = useState(0);
   const [paginacao, setPaginacao] = useState(null);
   const [filtros, setFiltros] = useState(filtrosVazios);
   const [selecao, setSelecao] = useState(new Map());
@@ -158,6 +160,7 @@ export function FilaTiss({ podeBaixar, podeComprovar, abrirLotes, abrirContrato 
 
   function atualizar() {
     fila.recarregar();
+    setAtualizacao(valor => valor + 1);
     setSelecao(new Map());
     setConferidas(new Map());
     setComprovadas(new Set());
@@ -250,6 +253,7 @@ export function FilaTiss({ podeBaixar, podeComprovar, abrirLotes, abrirContrato 
         <button className="tiss-acao tiss-icone" aria-label="Atualizar atendimentos" title="Atualizar atendimentos"
           onClick={atualizar} disabled={fila.carregando || carregandoMais || ocupada}><Icone nome="arrow-clockwise" /></button>
       </header>
+      {podeComprovar && <ExecucoesPendentesTiss key={atualizacao} aoVincular={fila.recarregar} />}
       <Filtros valores={filtros} mudar={(chave, valor) => setFiltros(atual => ({ ...atual, [chave]: valor }))}
         operadoras={operadoras} profissionais={profissionais} />
       <div className="tiss-fila-toolbar">
@@ -285,11 +289,11 @@ export function FilaTiss({ podeBaixar, podeComprovar, abrirLotes, abrirContrato 
           const nomes = [...new Set(guia.sessoes.map(sessao => sessao.executanteNome ?? (sessao.origem === 'manual' ? guia.solicitanteNome : null)).filter(Boolean))];
           const meses = [...new Set(guia.sessoes.map(sessao => sessao.dataRealizacao.slice(0, 7)))].sort();
           return <div role="row" key={guia.id} className="tiss-linha" data-selecionada={Boolean(marcadas.length)}>
-            <div role="cell" className="tiss-celula-check"><CheckGrupo rotulo={`Selecionar autorização ${guia.numeroGuia}`}
+            <div role="cell" className="tiss-celula-check"><CheckGrupo rotulo={guia.dispensada ? `Selecionar sessão dispensada de ${guia.pacienteNome}` : `Selecionar autorização ${guia.numeroGuia}`}
               marcado={marcado} parcial={marcadas.length > 0 && !marcado} desativado={!elegiveis.length && !marcadas.length}
               alternar={() => alterarSelecao([guia], !marcado)} /></div>
             <div role="cell" className="tiss-paciente"><strong>{guia.pacienteNome ?? 'Paciente indisponível'}</strong>
-              <small>Guia {guia.numeroGuia}</small></div>
+              <small>{guia.dispensada ? 'Dispensa contratual' : `Guia ${guia.numeroGuia}`}</small></div>
             <div role="cell" className="tiss-convenio">{guia.operadoraNome ?? 'Convênio indisponível'}<small>{guia.codigoContrato}</small></div>
             <div role="cell" className="tiss-profissional">{nomes.join(' · ') || '—'}</div>
             <div role="cell" className="tiss-competencia">{meses.map(competenciaBR).join(' · ')}</div>
@@ -297,7 +301,7 @@ export function FilaTiss({ podeBaixar, podeComprovar, abrirLotes, abrirContrato 
             <div role="cell" className="tiss-celula-situacao"><span className={`tiss-situacao ${impedida ? 'tiss-bloqueio' : 'tiss-neutro'}`}>
               <Icone nome={impedida ? 'exclamation-circle' : 'clock'} /> {impedida ? 'Com pendência' : 'A conferir'}
             </span></div>
-            <div role="cell" className="tiss-celula-acao"><button className="tiss-link" aria-label={`Conferir autorização ${guia.numeroGuia}`}
+            <div role="cell" className="tiss-celula-acao"><button className="tiss-link" aria-label={guia.dispensada ? `Conferir sessão dispensada de ${guia.pacienteNome}` : `Conferir autorização ${guia.numeroGuia}`}
               onClick={() => setDrawer({ tipo: 'guia', id: guia.id })}>Conferir <Icone nome="chevron-right" /></button></div>
           </div>;
         })}

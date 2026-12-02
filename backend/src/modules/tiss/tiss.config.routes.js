@@ -1,7 +1,7 @@
 const express = require('express');
 const { z } = require('zod');
 const { validateOrigin, doubleCsrfProtection } = require('../../middlewares/csrf.js');
-const { codigoTuss22, versaoTuss } = require('./tiss.models.js');
+const { codigoTuss22, versaoTuss, CatalogoTussTiss } = require('./tiss.models.js');
 const { id, codigo, requestId, dia, pagina, validar, leitura, escrita } = require('./tiss.http.js');
 const {
   listarCadastro, criarCadastro, listarContratos, consultarContrato, salvarContrato, consultarTarifa,
@@ -14,10 +14,13 @@ const vigencia = z.strictObject({ inicio: dia, fim: dia.nullable().default(null)
   .refine(v => !v.fim || v.fim > v.inicio);
 const tuss = z.string().regex(codigoTuss22);
 const edicao = z.string().regex(versaoTuss);
-const recorte = z.strictObject({
+const camposRecorte = {
   data: dia.optional(),
   versao: z.string().regex(/^[1-9]\d*$/).transform(Number).pipe(versao).optional()
-}).refine(v => !v.data || v.versao === undefined);
+};
+const periodoUnico = v => !v.data || v.versao === undefined;
+const recorte = z.strictObject(camposRecorte).refine(periodoUnico);
+const recorteCobertura = z.strictObject({ ...camposRecorte, identificacao: z.literal('carteira').optional() }).refine(periodoUnico);
 
 const documento = z.discriminatedUnion('tipo', [
   z.strictObject({ tipo: z.literal('cpf'), numero: z.string().regex(/^\d{11}$/) }),
@@ -124,7 +127,7 @@ function criarRotasConfiguracao(exigirConfiguracao) {
   routes.get(coberturas + '/:codigo', exigirConfiguracao, async (req, res) => {
     const pacienteId = validar(id, req.params.pacienteId);
     const chave = validar(codigo, req.params.codigo);
-    leitura(res, await consultarCobertura(req.tiss.clinicaId, pacienteId, chave, validar(recorte, req.query)));
+    leitura(res, await consultarCobertura(req.tiss.clinicaId, pacienteId, chave, validar(recorteCobertura, req.query)));
   });
   routes.post(coberturas + '/:codigo/revisoes', proteger, async (req, res) => {
     const pacienteId = validar(id, req.params.pacienteId);
@@ -132,6 +135,10 @@ function criarRotasConfiguracao(exigirConfiguracao) {
     escrita(res, await salvarCobertura(req.tiss, { pacienteId, codigo: chave, ...validar(coberturaRevisao, req.body) }));
   });
 
+  routes.get('/tuss/22', async (_req, res) => {
+    const edicoes = await CatalogoTussTiss.find({ tabela: '22' }).select('versao -_id').sort({ versao: -1 }).limit(50).read('primary').lean();
+    leitura(res, edicoes.map(item => item.versao));
+  });
   routes.get('/tuss/22/:codigo', async (req, res) => {
     const { versao, data } = validar(consultaTermo, req.query);
     leitura(res, await consultarTermo(versao, data, validar(tuss, req.params.codigo)));

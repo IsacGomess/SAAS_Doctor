@@ -254,6 +254,9 @@
 .tiss-fatos dd { font-weight: 720; margin: .1rem 0 0; overflow-wrap: anywhere; }
 .tiss-fatos .tiss-link { min-height: 0; padding: .1rem .28rem; }
 .tiss-grade-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
+.tiss-app fieldset, .tiss-drawer fieldset { min-inline-size: 0; }
+.tiss-trilha-config { display: flex; flex-wrap: wrap; gap: .45rem; margin: 0 0 .85rem; }
+.tiss-trilha-config [aria-current="step"] { border-color: var(--tiss-action); color: var(--tiss-action); font-weight: 700; }
 .tiss-campo-largo { grid-column: 1 / -1; }
 .tiss-detalhes-form, .tiss-equipe, .tiss-regras { margin-top: .68rem; padding: .55rem .67rem; border: 1px solid var(--tiss-border); border-radius: .59rem; }
 .tiss-detalhes-form summary { cursor: pointer; font-weight: 750; padding-block: .22rem; }

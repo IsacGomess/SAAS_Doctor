@@ -63,6 +63,7 @@ api.defaults.adapter = async config => {
     if (simulacao.modo === 'restrito') return falha(403, 'TISS_ACESSO_NEGADO', 'Acesso negado.');
     return ok({ clinicaId, capacidades });
   }
+  if (url === '/api/tiss/execucoes/pendentes') return ok({ itens: [], proximoCursor: null });
   if (url === '/api/tiss/autorizacoes' && params.visao === 'faturamento') {
     await new Promise(resolve => setTimeout(resolve, 100));
     if (simulacao.falhaFila) {

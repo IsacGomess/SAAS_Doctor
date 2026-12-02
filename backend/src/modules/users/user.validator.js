@@ -1,4 +1,6 @@
 const { z } = require('zod');
+const { horariosTrabalhoSchema } = require('./user.horarios.js');
+const { conselhos, ufs } = require('./user.credenciais.js');
 
 const objectIdSchema = z.string()
   .regex(/^[0-9a-fA-F]{24}$/, 'ID de usuário inválido');
@@ -105,13 +107,31 @@ const parseOptionalCurrency = (value) => {
   return Number.NaN;
 };
 
+const registroProf = z.string().trim().max(40, 'Registro profissional muito longo').optional().nullable();
+const credenciaisProfissionais = {
+  conselhoProfissional: z.string().trim().toUpperCase().refine(valor => !valor || Object.hasOwn(conselhos, valor),
+    'Selecione um conselho profissional válido.').optional().nullable(),
+  conselhoUf: z.string().trim().toUpperCase().refine(valor => !valor || Object.hasOwn(ufs, valor),
+    'Selecione a UF do conselho.').optional().nullable(),
+  numeroRegistroProfissional: z.string().trim().max(15, 'O registro da guia TISS deve ter até 15 caracteres.')
+    .refine(valor => !/[\x00-\x1f\x7f]/.test(valor), 'Número de registro inválido.').optional().nullable(),
+  cboTiss: z.string().trim().regex(/^\d{6}$/, 'Informe um CBO com seis dígitos.').optional().nullable()
+};
+
 const updateMeSchema = z.object({
-  registroProf: z.string().trim().max(40, 'Registro profissional muito longo').optional().nullable(),
+  registroProf,
   profissao: z.string().trim().max(80, 'Profissão muito longa').optional().nullable(),
-  conselhoProfissional: z.string().trim().max(60, 'Conselho profissional muito longo').optional().nullable(),
-  conselhoUf: z.string().trim().toUpperCase().length(2, 'UF do conselho deve ter 2 letras').optional().nullable(),
-  numeroRegistroProfissional: z.string().trim().max(30, 'Número de registro muito longo').optional().nullable(),
+  ...credenciaisProfissionais,
+  horariosTrabalho: horariosTrabalhoSchema.optional(),
   valorParticularPadrao: z.preprocess(parseOptionalCurrency, z.number().min(0, 'Valor particular deve ser não negativo').nullable().optional())
+});
+
+const updateMembroSchema = z.object({
+  registroProf,
+  ...credenciaisProfissionais,
+  horariosTrabalho: horariosTrabalhoSchema.optional(),
+  email: z.string().trim().email().max(150).toLowerCase().optional(),
+  name: z.string().trim().min(3).max(100).optional()
 });
 
 module.exports = {
@@ -122,6 +142,7 @@ module.exports = {
   membroIdParamSchema,
   forgotPasswordSchema,
   resetPasswordSchema,
-  updateMeSchema
+  updateMeSchema,
+  updateMembroSchema
 };
 

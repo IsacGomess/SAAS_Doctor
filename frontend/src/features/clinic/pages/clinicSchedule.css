@@ -35,6 +35,16 @@
   min-height: 44px;
 }
 
+.schedule-reschedule-dialog {
+  width: min(28rem, calc(100% - 2rem));
+  max-height: calc(100% - 2rem);
+  color: var(--schedule-ink);
+}
+
+.schedule-reschedule-dialog::backdrop {
+  background-color: rgb(0 0 0 / 50%);
+}
+
 .schedule-recurring-check .form-check-input {
   width: 0.92rem;
   height: 0.92rem;

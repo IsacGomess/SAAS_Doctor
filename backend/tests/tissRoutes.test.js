@@ -9,6 +9,7 @@ const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
 
 const createTissRoutes = require('../src/modules/tiss/tiss.routes.js');
+const { encaminharExecucaoPlanejada } = require('../src/modules/tiss/tiss.encaminhamento.js');
 const { AutorizacaoTiss } = require('../src/modules/tiss/tiss.autorizacao.model.js');
 const { GuardaEmissaoTiss } = require('../src/modules/tiss/tiss.emissao.model.js');
 const {
@@ -25,6 +26,7 @@ const patientRoutes = require('../src/modules/patients/patient.routes.js');
 const Evolution = require('../src/modules/patients/evolution.model.js');
 const { ExecucaoAssistencial } = require('../src/modules/patients/execucao.model.js');
 const Appointment = require('../src/modules/appointments/appointment.model.js');
+const AppointmentService = require('../src/modules/appointments/appoint.service.js');
 const Clinica = require('../src/modules/clinics/clinic.model.js');
 
 const CLINICA_A = '000000000000000000000001';
@@ -395,7 +397,7 @@ function persistenciaConfiguracao(t, model, docs = [], defaults = {}) {
       async lean() {
         const projetado = resultado.slice(0, limite).map(doc => {
           const copia = { ...doc };
-          for (const campo of ['auditoria', 'documento', 'carteira', 'senhaCifrada', 'eventos', 'chavesUnicas']) {
+          for (const campo of ['auditoria', 'documento', 'carteira', 'senhaCifrada', 'eventos', 'emissoes', 'chavesUnicas']) {
             if (!selecao.includes('+' + campo) && !selecao.includes(campo + '.')) delete copia[campo];
           }
           return copia;
@@ -424,6 +426,11 @@ function persistenciaConfiguracao(t, model, docs = [], defaults = {}) {
 
 function prepararConfiguracao(t, options) {
   setup(t, options);
+  const vinculos = [{ clinicaId: CLINICA_A, convenioId: CONVENIO_A, operadoraId: OPERADORA }];
+  t.mock.method(ConvenioOperadora, 'find', filtro => query(vinculos.filter(doc => atende(doc, filtro))));
+  Convenio.findOne.mock.mockImplementation(filtro => query(
+    atende({ clinicaId: CLINICA_A, _id: CONVENIO_A, ativo: true }, filtro) ? { _id: CONVENIO_A } : null
+  ));
   t.mock.method(mongoose.connection, 'startSession', async () => {
     const sessao = { withTransaction: fn => fn(sessao), async endSession() {} };
     return sessao;
@@ -447,7 +454,7 @@ function prepararConfiguracao(t, options) {
   ]);
   const paciente = t.mock.method(Patient, 'findOne', filtro =>
     query(filtro.clinicaId === CLINICA_A && filtro._id === PACIENTE ? { _id: PACIENTE } : null));
-  return { entidades, contratos, coberturas, paciente, catalogos, termos };
+  return { entidades, contratos, coberturas, paciente, catalogos, termos, vinculos };
 }
 
 function gravar(app, url, body, headers = { ...session(), origin: ORIGIN }) {
@@ -500,11 +507,17 @@ test('faturadora e unidade são paginadas por clínica e gravadas com autoria e 
 });
 
 test('contrato exige referências da clínica e preços vinculados a uma edição TUSS vigente', { timeout: 4000 }, async t => {
-  const { contratos } = prepararConfiguracao(t);
+  const { contratos, vinculos } = prepararConfiguracao(t);
   const app = makeApp();
   const contrato = { codigo: 'SIM-C', ...dadosContrato };
   assert.equal((await gravar(app, CONTRATOS, { ...contrato, codigo: '..' })).status, 400);
   assert.equal((await gravar(app, CONTRATOS, { ...contrato, entidadeFaturadoraId: FATURADORA_EXTERNA })).status, 404);
+  vinculos[0].clinicaId = CLINICA_B;
+  assert.equal((await gravar(app, CONTRATOS, contrato)).body.code, 'TISS_OPERADORA_SEM_VINCULO');
+  vinculos[0].clinicaId = CLINICA_A;
+  vinculos[0].convenioId = CONVENIO_B;
+  assert.equal((await gravar(app, CONTRATOS, contrato)).body.code, 'TISS_OPERADORA_SEM_VINCULO');
+  vinculos[0].convenioId = CONVENIO_A;
   assert.equal((await gravar(app, CONTRATOS, { ...contrato, catalogoTussVersao: '202610', tarifas: [] })).body.code, 'TISS_CATALOGO_NAO_ENCONTRADO');
   assert.equal((await gravar(app, CONTRATOS, { ...contrato, catalogoTussVersao: undefined })).body.code, 'TISS_CATALOGO_NECESSARIO');
   const tarifa = contrato.tarifas[0];
@@ -529,11 +542,12 @@ test('contrato exige referências da clínica e preços vinculados a uma ediçã
 });
 
 test('contrato mantém vigência declarada, correção de mesmo início, histórico e exclusão mútua de revisões', { timeout: 4000 }, async t => {
-  const { contratos } = prepararConfiguracao(t);
+  const { contratos, vinculos } = prepararConfiguracao(t);
   const app = makeApp();
   const chave = CONTRATOS + '/SIM-C';
   const revisoes = chave + '/revisoes';
   assert.equal((await gravar(app, CONTRATOS, { codigo: 'SIM-C', ...dadosContrato })).status, 201);
+  vinculos.length = 0; // Revisões continuam disponíveis para contratos legados.
   const inicial = structuredClone(contratos[0]);
   const revisao = { ...dadosContrato, vigencia: { inicio: '2026-12-01', fim: '2026-12-31' }, expectedRevision: 1, requestId: solicitacao(21) };
   assert.equal((await gravar(app, revisoes, revisao)).status, 201);
@@ -576,7 +590,10 @@ test('coberturas coexistem e a revisão preserva carteira, clínica e histórico
   assert.equal(criada.status, 201);
   assert.equal(Object.hasOwn(criada.body.data, 'carteira'), false);
   assert.equal((await gravar(app, COBERTURAS, { ...cobertura, codigo: 'B', codigoContrato: 'SIM-C2', requestId: solicitacao(32) })).status, 201);
-  assert.equal((await request(app, COBERTURAS)).body.data.itens.length, 2);
+  const listadas = (await request(app, COBERTURAS)).body.data.itens;
+  assert.equal(listadas.length, 2);
+  assert.equal(listadas[0].finalCarteira, '-001');
+  assert.equal(Object.hasOwn(listadas[0], 'carteira'), false);
   assert.equal((await request(app, COBERTURAS + '/A?data=2026-12-20')).status, 200);
   assert.equal((await request(app, COBERTURAS + '/A?data=2026-12-21')).body.code, 'TISS_COBERTURA_NAO_VIGENTE');
   const revisao = { codigoContrato, ativo: false, vigencia: { inicio: '2026-12-21' }, expectedRevision: 1, requestId: solicitacao(33) };
@@ -586,12 +603,20 @@ test('coberturas coexistem e a revisão preserva carteira, clínica e histórico
   assert.equal(coberturas.at(-1).validadeCarteira, cobertura.validadeCarteira);
   assert.equal((await request(app, COBERTURAS + '/A?data=2026-12-21')).status, 404);
   assert.equal(Object.hasOwn((await request(app, COBERTURAS + '/A?versao=1')).body.data, 'carteira'), false);
+  const caminhoCarteira = COBERTURAS + '/A?versao=1&identificacao=carteira';
+  const identificacao = await request(app, caminhoCarteira);
+  assert.equal(identificacao.body.data.carteira, cobertura.carteira);
+  assert.match(identificacao.headers['cache-control'], /no-store/);
+  ConcessaoTiss.find.mock.mockImplementationOnce(() => query([{ capacidades: ['tiss.read', 'tiss.auth.manage'], revogadoEm: null }]));
+  assert.equal((await request(app, caminhoCarteira)).status, 403);
 
   User.findById.mock.mockImplementation(() => ({
     select: async () => ({ _id: ATOR, clinicaId: CLINICA_B, isActive: true, tokenVersion: 1, role: 'administrador' })
   }));
   assert.equal((await request(app, CONTRATOS + '/SIM-C')).status, 404);
   assert.equal((await request(app, COBERTURAS + '/A')).status, 404);
+  ConcessaoTiss.find.mock.mockImplementationOnce(() => query([{ capacidades: ['tiss.read', 'tiss.config.manage'], revogadoEm: null }]));
+  assert.equal((await request(app, caminhoCarteira)).status, 404);
   assert.deepEqual(paciente.mock.calls.at(-1).arguments[0], { clinicaId: CLINICA_B, _id: PACIENTE });
 });
 
@@ -819,6 +844,21 @@ test('sessões têm rastreabilidade, sequência e alertas sem consumir duas veze
   assert.equal(esgotada.alertas.esgotada, true);
   assert.deepEqual(esgotada.alertas.procedimentosEsgotados, [CODIGO_TUSS, OUTRO_TUSS]);
   assert.deepEqual(esgotada.contagem, { autorizadas: 3, realizadas: 3, comprovadas: 1, faturadas: 1, disponiveis: 0 });
+
+  const sessaoEmitida = outras[0].body.data.sessaoId;
+  const marcacao = { emissaoId: VINCULO, numeroGuia: '00000000000000000010' };
+  docs[0].emissoes = [
+    { sessaoId: sessaoEmitida, ...marcacao },
+    { sessaoId: feita.body.data.sessaoId, ...marcacao }
+  ];
+  const aposEmissao = (await request(app, detalhe)).body.data;
+  assert.deepEqual(aposEmissao.contagem, { ...esgotada.contagem, faturadas: 2 });
+  assert.deepEqual(aposEmissao.procedimentos.map(item => [item.codigoTuss, item.faturadas]), [[CODIGO_TUSS, 1], [OUTRO_TUSS, 1]]);
+  assert.deepEqual(aposEmissao.sessoes.find(item => item.id === sessaoEmitida).emissao,
+    { id: marcacao.emissaoId, numeroGuia: marcacao.numeroGuia });
+  const listada = (await request(app, AUTORIZACOES + '?pacienteId=' + PACIENTE)).body.data.itens[0];
+  assert.deepEqual(listada.contagem, aposEmissao.contagem);
+  assert.deepEqual(listada.procedimentos, aposEmissao.procedimentos);
 });
 
 test('corridas por saldo e referência mantêm só uma sessão mesmo entre autorizações', { timeout: 4000 }, async t => {
@@ -875,6 +915,47 @@ const execucao = {
   modalidade: 'convenio', dataRealizacao: '2026-11-25', agendamentoId: AGENDA,
   itens: [{ codigoTuss: CODIGO_TUSS, horaInicial: '08:30:00', horaFinal: '09:00:00' }, { codigoTuss: OUTRO_TUSS }]
 };
+
+test('histórico de evoluções disponibiliza confirmação clínica ao autor elegível sem expor o escopo interno', async t => {
+  const { auth, grants } = setup(t, { capacidades: [] });
+  const profissional = { _id: ATOR, clinicaId: CLINICA_A, isActive: true, tokenVersion: 1,
+    role: 'fisioterapeuta', registroProf: 'SIM-123' };
+  auth.mock.mockImplementation(() => ({ select: async () => profissional }));
+  const paciente = { _id: PACIENTE, clinicaId: CLINICA_A };
+  t.mock.method(PatientService, 'findAccessiblePatient', async () => paciente);
+
+  const assinatura = { completed: true, completedAt: new Date('2026-11-25T14:00:00Z') };
+  const notas = [{}, { belongsTo: SOLICITANTE }, { clinicaId: CLINICA_B }, { clinicaId: null },
+    { canceled: true }, { signingRecord: { completed: false } }, { signingRecord: { completed: true } }]
+    .map((alteracoes, posicao) => ({
+      _id: String(100 + posicao).padStart(24, '0'), patientId: PACIENTE, belongsTo: ATOR, clinicaId: CLINICA_A,
+      tissEmissaoGuard: AGENDA, signingRecord: assinatura, ...alteracoes
+    }));
+
+  t.mock.method(Evolution.collection, 'find', async (_filtro, { projection }) => ({
+    toArray: async () => notas.map(nota => Object.fromEntries(Object.entries(nota).filter(([campo]) => projection[campo] !== 0)))
+  }));
+  t.mock.method(User.collection, 'find', async () => ({
+    toArray: async () => [{ _id: new mongoose.Types.ObjectId(ATOR), name: 'Autor sintético' },
+      { _id: new mongoose.Types.ObjectId(SOLICITANTE), name: 'Outro profissional sintético' }]
+  }));
+
+  const app = makeApp(false, true);
+  const url = '/api/patients/' + PACIENTE + '/get-evolutions';
+  const resposta = await request(app, url);
+  assert.equal(resposta.status, 200);
+  assert.equal(resposta.headers['cache-control'], 'private, no-store');
+  assert.equal(resposta.body.evolutions[0].belongsTo.name, 'Autor sintético');
+  assert.deepEqual(resposta.body.evolutions.map(item => item.podeConfirmarExecucao), [true, false, false, false, false, false, false]);
+  assert.ok(resposta.body.evolutions.every(item => !Object.hasOwn(item, 'clinicaId') && !Object.hasOwn(item, 'tissEmissaoGuard')));
+  assert.equal(grants.mock.callCount(), 0);
+
+  paciente.clinicaId = null;
+  const particular = await request(app, url);
+  assert.equal(particular.status, 200);
+  assert.equal(particular.body.evolutions.length, notas.length);
+  assert.ok(particular.body.evolutions.every(item => item.podeConfirmarExecucao !== true));
+});
 
 function prepararExecucao(t) {
   const config = prepararAutorizacoes(t);
@@ -978,6 +1059,118 @@ test('evolução e execução particular seguem independentes de uma falha de gr
   assert.equal((await request(app, EXECUCOES + '/' + EVOLUCAO)).status, 404);
   assert.deepEqual((await request(app, EXECUCOES)).body.data.itens, []);
   assert.equal(AutorizacaoTiss.listIndexes.mock.callCount(), 1);
+});
+
+test('execução de agenda usa a concessão vigente do planejador e encaminha apenas o procedimento compatível', async t => {
+  const { docs, agenda, registros } = prepararExecucao(t);
+  const app = makeApp(true, true);
+  const autorizada = await gravar(app, AUTORIZACOES, autorizacao);
+  assert.equal(autorizada.status, 201);
+  const plano = { codigoCobertura: 'COB-SIM', codigoTuss: CODIGO_TUSS, autorizacaoId: autorizada.body.data.id, planejadoPor: SOLICITANTE };
+  const confirmada = await gravar(app, confirmar(EVOLUCAO), execucao);
+  assert.equal(confirmada.status, 201);
+  const dados = confirmada.body.data;
+  const contexto = { clinicaId: CLINICA_A, executanteId: ATOR };
+  agenda.convenio = plano;
+  let planejadorAtivo = true;
+  let revogadoEm = new Date();
+  t.mock.method(User, 'exists', filtro => ({ read: async () =>
+    planejadorAtivo && filtro.clinicaId === CLINICA_A && filtro._id === SOLICITANTE ? { _id: SOLICITANTE } : null }));
+  ConcessaoTiss.find.mock.mockImplementation(filtro => query(filtro.clinicaId === CLINICA_A && filtro.usuarioId === SOLICITANTE
+    ? [{ capacidades: ['tiss.read', 'tiss.auth.manage'], revogadoEm }] : []));
+
+  process.env.TISS_ENABLED = 'true';
+  t.after(() => { delete process.env.TISS_ENABLED; });
+  await encaminharExecucaoPlanejada(contexto, dados);
+  revogadoEm = null;
+  planejadorAtivo = false;
+  await encaminharExecucaoPlanejada(contexto, dados);
+  planejadorAtivo = true;
+  await encaminharExecucaoPlanejada({ ...contexto, clinicaId: CLINICA_B }, dados);
+  assert.equal(docs[0].eventos.length, 0);
+  const mesmoDia = agenda.appointmentDate;
+  agenda.appointmentDate = new Date('2026-11-26T11:30:00Z');
+  await encaminharExecucaoPlanejada(contexto, dados);
+  agenda.appointmentDate = mesmoDia;
+  assert.equal(docs[0].eventos.length, 0);
+
+  await Promise.all([encaminharExecucaoPlanejada(contexto, dados), encaminharExecucaoPlanejada(contexto, dados)]);
+  assert.equal(docs[0].eventos.length, 1);
+  const evento = docs[0].eventos[0];
+  assert.equal(evento.codigoTuss, CODIGO_TUSS);
+  assert.equal(evento.auditoria.atorId, SOLICITANTE);
+  assert.equal(evento.auditoria.origem, 'agenda');
+  assert.equal(evento.origemAssistencial.executanteId, ATOR);
+  assert.equal(registros.length, 1);
+});
+
+test('planejamento da agenda devolve referências operacionais e exige concessão de autorizações', async t => {
+  prepararAutorizacoes(t);
+  t.mock.method(CoberturaPacienteTiss, 'distinct', (_campo, filtro) => ({
+    read: async () => {
+      assert.deepEqual(filtro, { clinicaId: CLINICA_A, pacienteId: PACIENTE, codigo: { $type: 'string' } });
+      return ['COB-SIM'];
+    }
+  }));
+  const app = makeApp();
+  const url = `/api/tiss/pacientes/${PACIENTE}/planejamento?data=2026-11-25`;
+  const resposta = await request(app, url);
+  assert.equal(resposta.status, 200);
+  assert.equal(resposta.body.data.coberturas[0].codigo, 'COB-SIM');
+  assert.ok(resposta.body.data.coberturas[0].procedimentos.length);
+  assert.doesNotMatch(JSON.stringify(resposta.body), /carteira|senha|valorCentavos/);
+  ConcessaoTiss.find.mock.mockImplementation(() => query([{ revogadoEm: null, capacidades: ['tiss.read', 'tiss.config.manage'] }]));
+  assert.equal((await request(app, url)).status, 403);
+});
+
+test('agenda limita referências de paciente e profissional e atualiza status com escopo da clínica', async t => {
+  const entrada = { patientId: PACIENTE, profissionalId: SOLICITANTE, appointmentDate: '2026-11-25T09:00:00-03:00' };
+  const paciente = t.mock.method(Patient, 'exists', async ({ clinicaId, _id }) => clinicaId === CLINICA_A && _id === PACIENTE);
+  const profissional = t.mock.method(User, 'exists', async () => false);
+  await assert.rejects(AppointmentService.createAppointment(entrada, ATOR, CLINICA_B, 'administrador'), { statusCode: 404 });
+  assert.equal(profissional.mock.callCount(), 0);
+  await assert.rejects(AppointmentService.createAppointment(entrada, ATOR, CLINICA_A, 'fisioterapeuta'), { statusCode: 403 });
+  await assert.rejects(AppointmentService.createAppointment(entrada, ATOR, CLINICA_A, 'administrador'), { statusCode: 404 });
+  assert.deepEqual(profissional.mock.calls[0].arguments[0], {
+    _id: SOLICITANTE, clinicaId: CLINICA_A, isActive: true, role: { $ne: 'recepcionista' }
+  });
+  assert.equal(paciente.mock.callCount(), 3);
+  const atualizar = t.mock.method(Appointment, 'findOneAndUpdate', async () => null);
+  await AppointmentService.updateStatus(AGENDA, 'atendido', ATOR, CLINICA_B);
+  await AppointmentService.updateStatus(AGENDA, 'atendido', ATOR, null);
+  assert.deepEqual(atualizar.mock.calls.map(chamada => chamada.arguments[0]), [
+    { _id: AGENDA, clinicaId: CLINICA_B }, { _id: AGENDA, clinicaId: null, profissionalId: ATOR }
+  ]);
+});
+
+test('execução com dispensa contratual entra uma vez na fila sem emitir dados de autorização', async t => {
+  const { agenda, contratos, docs } = prepararExecucao(t);
+  const app = makeApp(true, true);
+  const realizada = await gravar(app, confirmar(EVOLUCAO), execucao);
+  assert.equal(realizada.status, 201);
+  const itemId = realizada.body.data.itens[0].id;
+  const caminho = EXECUCOES + '/' + EVOLUCAO + '/dispensa';
+  const entrada = { itemId, requestId: solicitacao(92) };
+  agenda.convenio = { codigoCobertura: 'COB-SIM', codigoTuss: CODIGO_TUSS, solicitanteId: SOLICITANTE };
+  assert.equal((await gravar(app, caminho, entrada, { ...session({ csrf: false }), origin: ORIGIN })).status, 403);
+  contratos[0].regras = { ...contratos[0].regras, autorizacao: 'sempre' };
+  assert.equal((await gravar(app, caminho, entrada)).body.code, 'TISS_AUTORIZACAO_NECESSARIA');
+  contratos[0].regras.autorizacao = 'nunca';
+  const gravada = await gravar(app, caminho, entrada);
+  assert.equal(gravada.status, 201);
+  assert.equal(gravada.body.data.dispensada, true);
+  assert.equal(gravada.body.data.numeroGuia, undefined);
+  assert.equal(gravada.body.data.dataAutorizacao, undefined);
+  assert.equal(docs[0].eventos.length, 1);
+  assert.equal((await gravar(app, caminho, entrada)).status, 200);
+  assert.equal((await gravar(app, caminho, { ...entrada, itemId: realizada.body.data.itens[1].id })).status, 409);
+  assert.deepEqual((await request(app, AUTORIZACOES + '?pacienteId=' + PACIENTE)).body.data.itens, []);
+  assert.equal(docs.length, 1);
+  const confirmacaoClinica = await request(app, confirmar(EVOLUCAO));
+  assert.equal(confirmacaoClinica.status, 200);
+  assert.equal(confirmacaoClinica.body.data.itens[0].id, itemId);
+  ConcessaoTiss.find.mock.mockImplementation(() => query([{ revogadoEm: null, capacidades: ['tiss.read', 'tiss.billing.manage'] }]));
+  assert.equal((await gravar(app, caminho, entrada)).status, 403);
 });
 
 test('faturamento projeta cadastros mínimos e vincula itens confirmados com saldo e origem idempotentes', { timeout: 4000 }, async t => {

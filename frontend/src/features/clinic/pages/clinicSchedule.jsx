@@ -1,22 +1,186 @@
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { getPatientAttendanceList } from '../../medical-record/services/medicalRecordService';
-import { createAppointment, getAppointments, updateAppointmentStatus } from '../services/appointmentService';
+import { createAppointment, getAppointmentAvailability, getAppointments, rescheduleAppointment, updateAppointmentStatus } from '../services/appointmentService';
 import { createWaitingLineEntry, getWaitingLine } from '../../waiting-line/services/waitingLineService';
 import { useAuth } from '../../../hooks/useAuth';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import './clinicSchedule.css';
+import { Link } from 'react-router-dom';
+import { PlanejamentoConvenio } from '../../tiss/PlanejamentoConvenio';
+import { useCapacidadesTiss } from '../../tiss/operacaoTiss';
+import { capacidadesTiss, profissionaisDaAgenda } from '../../tiss/tissApi';
+import { useConsultaTiss } from '../../tiss/useConsultaTiss';
 
 const DEFAULT_CLINIC_AREA = 'Geral';
+const planoVazio = { codigoCobertura: '', codigoTuss: '', autorizacaoId: '', solicitanteId: '' };
+const fusoHorario = 'America/Recife';
+const diaDaAgenda = new Intl.DateTimeFormat('en-CA', { timeZone: fusoHorario, year: 'numeric', month: '2-digit', day: '2-digit' });
+const horaDaAgenda = new Intl.DateTimeFormat('pt-BR', { timeZone: fusoHorario, hour: '2-digit', minute: '2-digit' });
+
+function useDisponibilidade(data, profissionalId) {
+  const buscar = useCallback(signal => getAppointmentAvailability(data, profissionalId, signal), [data, profissionalId]);
+  return useConsultaTiss(buscar, Boolean(data && profissionalId));
+}
+
+function CampoHorario({ id, consulta, valor, mudar, atual, bloqueado }) {
+  if (consulta.carregando) return <p className="small text-muted mb-0" role="status">Consultando horários…</p>;
+  if (consulta.erro) return <div className="alert alert-danger py-2 mb-0" role="alert">
+    {consulta.erro.response?.data?.error || 'Não foi possível consultar os horários.'}{' '}
+    <button type="button" className="btn btn-sm btn-link" onClick={consulta.recarregar}>Tentar novamente</button>
+  </div>;
+  if (consulta.dados?.configurado) {
+    const horarios = consulta.dados.horarios;
+    return <>
+      <label htmlFor={id} className="form-label text-muted small fw-bold">Horário disponível</label>
+      <select id={id} className="form-select schedule-input" value={valor} onChange={evento => mudar(evento.target.value)}
+        required disabled={bloqueado || (!atual && !horarios.length)}>
+        <option value="">Selecione um horário</option>
+        {atual && <option value={atual.appointmentDate}>{atual.hora} (horário atual)</option>}
+        {horarios.filter(item => item.appointmentDate !== atual?.appointmentDate).map(item =>
+          <option key={item.appointmentDate} value={item.appointmentDate}>{item.hora}</option>)}
+      </select>
+      {!horarios.length && <small className="text-muted d-block mt-1">Não há novos horários disponíveis neste dia.</small>}
+    </>;
+  }
+  return <>
+    <label htmlFor={id} className="form-label text-muted small fw-bold">Horário da Consulta</label>
+    <input id={id} type="time" className="form-control schedule-input" value={valor}
+      onChange={evento => mudar(evento.target.value)} required disabled={bloqueado} />
+  </>;
+}
+
+const RescheduleAppointmentDialog = ({ appointment, consultarProfissional, onClose, onRescheduled }) => {
+  const dialogRef = useRef(null);
+  const originalDateTime = new Date(appointment.appointmentDate);
+  const diaOriginal = diaDaAgenda.format(originalDateTime);
+  const instanteOriginal = originalDateTime.toISOString();
+  const originalTime = horaDaAgenda.format(originalDateTime);
+  const [date, setDate] = useState(diaOriginal);
+  const [time, setTime] = useState(originalTime);
+  const [horarioSelecionado, selecionarHorario] = useState(instanteOriginal);
+  const disponibilidade = useDisponibilidade(date, consultarProfissional && appointment.profissionalId);
+  const configurado = disponibilidade.dados?.configurado;
+  const [saving, setSaving] = useState(false);
+  const [errorMessage, setErrorMessage] = useState('');
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+
+  const closeDialog = () => {
+    dialogRef.current?.close();
+    onClose();
+  };
+
+  const handleSubmit = async (event) => {
+    event.preventDefault();
+    if (saving || disponibilidade.carregando || disponibilidade.erro) return;
+    const novaData = configurado
+      ? horarioSelecionado
+      : (date === diaOriginal && time === originalTime ? instanteOriginal : `${date}T${time}:00`);
+    if (!novaData) return;
+    if (novaData === instanteOriginal) {
+      closeDialog();
+      return;
+    }
+
+    setSaving(true);
+    setErrorMessage('');
+
+    try {
+      await rescheduleAppointment(appointment._id, novaData);
+    } catch (error) {
+      const apiMessage = error?.response?.data?.error || error?.response?.data?.message;
+      setErrorMessage(apiMessage || 'Não foi possível remarcar o agendamento. Tente novamente.');
+      if (error?.response?.status === 409 && configurado) {
+        selecionarHorario('');
+        disponibilidade.recarregar();
+      }
+      setSaving(false);
+      return;
+    }
+
+    await onRescheduled();
+    closeDialog();
+  };
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="schedule-reschedule-dialog schedule-panel-card border-0 rounded-3 shadow p-4"
+      aria-labelledby="reschedule-appointment-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!saving) closeDialog();
+      }}
+    >
+      <h5 id="reschedule-appointment-title" className="fw-bold mb-4" style={{ color: 'var(--schedule-brand)' }}>
+        Remarcar agendamento
+      </h5>
+      <form onSubmit={handleSubmit}>
+        <fieldset className="row g-3" disabled={saving}>
+          <div className="col-sm-6">
+            <label htmlFor="reschedule-date" className="form-label text-muted small fw-bold">Data da Consulta</label>
+            <input
+              id="reschedule-date"
+              type="date"
+              className="form-control schedule-input"
+              value={date}
+              onChange={(e) => {
+                setDate(e.target.value);
+                selecionarHorario(e.target.value === diaOriginal ? instanteOriginal : '');
+              }}
+              required
+            />
+          </div>
+          <div className="col-sm-6">
+            <CampoHorario id="reschedule-time" consulta={disponibilidade}
+              valor={configurado ? horarioSelecionado : time} mudar={configurado ? selecionarHorario : setTime}
+              atual={date === diaOriginal ? { appointmentDate: instanteOriginal, hora: originalTime } : null} />
+          </div>
+        </fieldset>
+
+        {errorMessage && <div className="alert alert-danger mt-3 mb-0" role="alert">{errorMessage}</div>}
+
+        <div className="d-flex justify-content-end flex-wrap gap-2 mt-4">
+          <button type="button" className="btn btn-outline-secondary schedule-touch-btn" onClick={closeDialog} disabled={saving}>
+            Cancelar
+          </button>
+          <button type="submit" className="btn text-white schedule-touch-btn" style={{ backgroundColor: 'var(--schedule-brand)' }}
+            disabled={saving || disponibilidade.carregando || Boolean(disponibilidade.erro) || (configurado && !horarioSelecionado)}>
+            {saving ? 'Salvando...' : 'Confirmar remarcação'}
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+};
 
 const ClinicSchedule = () => {
-  const [patients, setPatients] = useState([]);
-  const [appointments, setAppointments] = useState([]);
-  const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
-  const [loading, setLoading] = useState(true);
+  const [selectedDate, setSelectedDate] = useState(() => diaDaAgenda.format(new Date()));
+  const carregarAgenda = useCallback(signal => getAppointments(selectedDate, signal), [selectedDate]);
+  const agenda = useConsultaTiss(carregarAgenda);
+  const pacientes = useConsultaTiss(getPatientAttendanceList);
+  const appointments = agenda.dados ?? [];
   const [submitting, setSubmitting] = useState(false);
   const [addingPatientId, setAddingPatientId] = useState(null);
   const [expandedAppointmentId, setExpandedAppointmentId] = useState(null);
+  const [appointmentToReschedule, setAppointmentToReschedule] = useState(null);
+  const [mensagemAgenda, setMensagemAgenda] = useState(null);
   const { clinicArea, clinicaId, userId } = useAuth();
+  const role = localStorage.getItem('role');
+  const podeConvenio = useCapacidadesTiss().includes(capacidadesTiss.autorizar);
+  const podeEscolherProfissional = Boolean(clinicaId && ['administrador', 'recepcionista'].includes(role));
+  const profissionais = useConsultaTiss(profissionaisDaAgenda, podeEscolherProfissional);
+  const [profissionalId, setProfissionalId] = useState('');
+  const profissionalDaConsulta = profissionalId || (role !== 'recepcionista' ? userId : null);
+  const disponibilidade = useDisponibilidade(selectedDate, profissionalDaConsulta);
+  const [horarioSelecionado, selecionarHorario] = useState('');
+  const configurado = disponibilidade.dados?.configurado;
+  const [modalidade, setModalidade] = useState('particular');
+  const [plano, setPlano] = useState(planoVazio);
   const prefersReducedMotion = useReducedMotion();
 
   // Estado do formulário de marcação
@@ -27,51 +191,48 @@ const ClinicSchedule = () => {
     isRecurring: false
   });
 
-  // Carrega pacientes para o <select> e os agendamentos do dia
-  const loadScheduleData = async () => {
-    setLoading(true);
-    try {
-      const patientList = await getPatientAttendanceList();
-      setPatients(patientList);
-
-      const appointmentList = await getAppointments(selectedDate);
-      setAppointments(appointmentList);
-    } catch (err) {
-      console.error('Erro ao carregar dados da agenda:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    loadScheduleData();
-  }, [selectedDate]);
+  function atualizarAgenda() {
+    selecionarHorario('');
+    agenda.recarregar();
+    disponibilidade.recarregar();
+  }
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submitting || disponibilidade.carregando || disponibilidade.erro || !profissionalDaConsulta) return;
+    const appointmentDate = configurado ? horarioSelecionado : `${selectedDate}T${scheduleForm.time}:00`;
+    if (configurado && !disponibilidade.dados.horarios.some(horario => horario.appointmentDate === appointmentDate)) return;
+    setMensagemAgenda(null);
     setSubmitting(true);
     try {
-      // Junta o dia selecionado com o horário digitado no form
-      const fullDateTime = `${selectedDate}T${scheduleForm.time}:00`;
-      
       const creationResult = await createAppointment({
         patientId: scheduleForm.patientId,
-        appointmentDate: fullDateTime,
+        appointmentDate,
         notes: scheduleForm.notes,
-        isRecurring: scheduleForm.isRecurring
+        isRecurring: scheduleForm.isRecurring,
+        ...(podeEscolherProfissional && profissionalId && { profissionalId }),
+        ...(podeConvenio && modalidade === 'convenio' && { convenio: {
+          codigoCobertura: plano.codigoCobertura, codigoTuss: plano.codigoTuss,
+          ...(plano.autorizacaoId && { autorizacaoId: plano.autorizacaoId }),
+          ...(plano.solicitanteId && { solicitanteId: plano.solicitanteId })
+        } })
       });
 
       // Limpa formulário e recarrega a lista
       setScheduleForm({ patientId: '', time: '', notes: '', isRecurring: false });
-      await loadScheduleData();
-      if (creationResult?.createdCount > 1) {
-        alert(`Agendamento recorrente criado com sucesso (${creationResult.createdCount} ocorrências nos próximos 30 dias).`);
-      } else {
-        alert('Agendamento realizado com sucesso!');
-      }
+      setPlano(planoVazio);
+      setModalidade('particular');
+      atualizarAgenda();
+      setMensagemAgenda({ texto: creationResult?.createdCount > 1
+        ? `${creationResult.createdCount} agendamentos confirmados para os próximos 30 dias.`
+        : 'Agendamento realizado com sucesso!' });
     } catch (err) {
       const apiMessage = err?.response?.data?.error || err?.response?.data?.message;
-      alert('Erro ao agendar: ' + (apiMessage || err?.message || 'Tente novamente'));
+      setMensagemAgenda({ erro: true, texto: apiMessage || 'Não foi possível agendar. Tente novamente.' });
+      if (err?.response?.status === 409 && configurado) {
+        selecionarHorario('');
+        disponibilidade.recarregar();
+      }
     } finally {
       setSubmitting(false);
     }
@@ -80,9 +241,9 @@ const ClinicSchedule = () => {
   const handleStatusChange = async (appointmentId, newStatus) => {
     try {
       await updateAppointmentStatus(appointmentId, newStatus);
-      await loadScheduleData(); // Atualiza a tela
-    } catch {
-      alert('Erro ao atualizar status');
+      atualizarAgenda();
+    } catch (erro) {
+      setMensagemAgenda({ erro: true, texto: erro?.response?.data?.error || 'Não foi possível atualizar o agendamento.' });
     }
   };
 
@@ -170,7 +331,7 @@ const ClinicSchedule = () => {
     ? { duration: 0 }
     : { duration: 0.2, ease: 'easeOut' };
 
-  const isTodaySelected = selectedDate === new Date().toISOString().split('T')[0];
+  const isTodaySelected = selectedDate === diaDaAgenda.format(new Date());
 
   return (
     <div className="container-fluid pt-5 ps-1 pe-0 w-100 schedule-page">
@@ -182,12 +343,18 @@ const ClinicSchedule = () => {
         </div>
         {/* Filtro de Data Global */}
         <div className="d-flex align-items-center gap-2 schedule-date-filter">
-          <label className="fw-bold text-muted small m-0 text-nowrap">Visualizar Dia:</label>
+          <label htmlFor="schedule-date" className="fw-bold text-muted small m-0 text-nowrap">Visualizar Dia:</label>
           <input
+            id="schedule-date"
             type="date"
             className="form-control shadow-sm schedule-date-input"
             value={selectedDate}
-            onChange={(e) => setSelectedDate(e.target.value)}
+            onChange={(e) => {
+              if (!e.target.value) return;
+              setSelectedDate(e.target.value);
+              selecionarHorario('');
+              setPlano(planoVazio);
+            }}
           />
         </div>
       </div>
@@ -205,29 +372,51 @@ const ClinicSchedule = () => {
               <h5 className="fw-bold mb-4" style={{ color: '#1E6B65' }}>Novo Agendamento</h5>
               <form onSubmit={handleSubmit}>
                 <div className="mb-3">
-                  <label className="form-label text-muted small fw-bold">Paciente</label>
+                  <label htmlFor="schedule-patient" className="form-label text-muted small fw-bold">Paciente</label>
                   <select
+                    id="schedule-patient"
                     className="form-select schedule-input"
                     value={scheduleForm.patientId}
-                    onChange={(e) => setScheduleForm({ ...scheduleForm, patientId: e.target.value })}
+                    onChange={(e) => { setScheduleForm({ ...scheduleForm, patientId: e.target.value }); setPlano(planoVazio); }}
                     required
+                    disabled={pacientes.carregando || Boolean(pacientes.erro)}
                   >
-                    <option value="">Selecione o paciente...</option>
-                    {patients.map(p => (
+                    <option value="">{pacientes.carregando ? 'Consultando pacientes…' : 'Selecione o paciente'}</option>
+                    {pacientes.dados?.map(p => (
                       <option key={p._id} value={p._id}>{p.name.toUpperCase()}</option>
                     ))}
                   </select>
+                  {pacientes.erro && <div className="alert alert-danger py-2 mt-1" role="alert">
+                    Não foi possível consultar pacientes. <button type="button" className="btn btn-sm btn-link"
+                      onClick={pacientes.recarregar}>Tentar novamente</button>
+                  </div>}
                 </div>
 
+                {podeEscolherProfissional && <label className="form-label w-100 mb-3 small fw-semibold">Profissional do atendimento
+                  <select className="form-select schedule-input" value={profissionalId} onChange={e => {
+                    setProfissionalId(e.target.value);
+                    selecionarHorario('');
+                    setScheduleForm(atual => ({ ...atual, time: '' }));
+                  }}
+                    required={role === 'recepcionista'}>
+                    <option value="">{role === 'recepcionista' ? 'Selecione o profissional' : 'Eu mesmo'}</option>
+                    {profissionais.dados?.filter(item => item._id !== userId).map(item => <option key={item._id} value={item._id}>{item.name}</option>)}
+                  </select>
+                </label>}
+                {profissionais.erro && <div className="alert alert-danger py-2" role="alert">Não foi possível consultar a equipe. <button type="button" className="btn btn-sm btn-link" onClick={profissionais.recarregar}>Tentar novamente</button></div>}
+                {podeConvenio && <label className="form-label w-100 mb-3 small fw-semibold">Modalidade
+                  <select className="form-select schedule-input" value={modalidade}
+                    onChange={e => { setModalidade(e.target.value); setPlano(planoVazio); }}>
+                    <option value="particular">Particular</option><option value="convenio">Convênio</option>
+                  </select>
+                </label>}
+                {podeConvenio && modalidade === 'convenio' && <PlanejamentoConvenio pacienteId={scheduleForm.patientId} data={selectedDate} plano={plano} mudar={setPlano} />}
+
                 <div className="mb-3">
-                  <label className="form-label text-muted small fw-bold">Horário da Consulta</label>
-                  <input
-                    type="time"
-                    className="form-control schedule-input"
-                    value={scheduleForm.time}
-                    onChange={(e) => setScheduleForm({ ...scheduleForm, time: e.target.value })}
-                    required
-                  />
+                  <CampoHorario id="schedule-time" consulta={disponibilidade}
+                    valor={configurado ? horarioSelecionado : scheduleForm.time}
+                    mudar={configurado ? selecionarHorario : time => setScheduleForm(atual => ({ ...atual, time }))}
+                    bloqueado={!profissionalDaConsulta} />
                 </div>
 
                 <div className="mb-4">
@@ -261,7 +450,11 @@ const ClinicSchedule = () => {
                   )}
                 </div>
 
-                <button type="submit" className="btn text-white w-100 py-2 shadow-sm" style={{ backgroundColor: '#1E6B65' }} disabled={submitting}>
+                {mensagemAgenda && <div className={`alert ${mensagemAgenda.erro ? 'alert-danger' : 'alert-success'} py-2`}
+                  role={mensagemAgenda.erro ? 'alert' : 'status'}>{mensagemAgenda.texto}</div>}
+                <button type="submit" className="btn text-white w-100 py-2 shadow-sm" style={{ backgroundColor: '#1E6B65' }}
+                  disabled={submitting || !scheduleForm.patientId || !profissionalDaConsulta || disponibilidade.carregando || Boolean(disponibilidade.erro) ||
+                    (configurado && !horarioSelecionado)}>
                   {submitting ? 'Agendando...' : 'Confirmar Agendamento'}
                 </button>
               </form>
@@ -282,10 +475,15 @@ const ClinicSchedule = () => {
                 Horários Solicitados para {new Date(selectedDate + 'T00:00:00').toLocaleDateString('pt-BR')}
               </h5>
 
-              {loading ? (
+              {agenda.carregando ? (
                 <div className="text-center py-5">
                   <div className="spinner-border text-success" role="status"></div>
                   <p className="mt-2 text-muted">Buscando horários...</p>
+                </div>
+              ) : agenda.erro ? (
+                <div className="alert alert-danger" role="alert">
+                  Não foi possível consultar a agenda. <button type="button" className="btn btn-sm btn-link"
+                    onClick={atualizarAgenda}>Tentar novamente</button>
                 </div>
               ) : appointments.length === 0 ? (
                 <div className="text-center py-5 text-muted">
@@ -306,10 +504,7 @@ const ClinicSchedule = () => {
                     </thead>
                     <tbody>
                       {appointments.map((appt, index) => {
-                        const horaFormatada = new Date(appt.appointmentDate).toLocaleTimeString('pt-BR', {
-                          hour: '2-digit',
-                          minute: '2-digit'
-                        });
+                        const horaFormatada = horaDaAgenda.format(new Date(appt.appointmentDate));
 
                         const statusMeta = getStatusBadgeMeta(appt.status);
                         const isExpanded = expandedAppointmentId === appt._id;
@@ -327,6 +522,10 @@ const ClinicSchedule = () => {
                               </td>
                               <td>
                                 <div className="fw-bold text-dark">{appt.patientId?.name || 'Paciente Não Identificado'}</div>
+                                {appt.profissionalNome && <small className="d-block text-muted">{appt.profissionalNome}</small>}
+                                {appt.convenio && appt.patientId?._id && <Link className="small"
+                                  to={`/dashboard/patients/${appt.patientId._id}/history?agendamento=${appt._id}&data=${selectedDate}`}>
+                                  Prontuário · {appt.convenio.codigoCobertura}</Link>}
                                 <small className="text-muted d-block">{appt.notes || 'Sem observações'}</small>
                               </td>
                               <td>
@@ -386,6 +585,9 @@ const ClinicSchedule = () => {
                                           <button className="btn btn-sm btn-outline-success schedule-touch-btn" onClick={() => handleStatusChange(appt._id, 'confirmado')}>
                                             Confirmar
                                           </button>
+                                          <button type="button" className="btn btn-sm btn-outline-secondary schedule-touch-btn" aria-haspopup="dialog" onClick={() => setAppointmentToReschedule(appt)}>
+                                            Remarcar
+                                          </button>
                                           <button className="btn btn-sm btn-outline-secondary schedule-touch-btn" onClick={() => handleStatusChange(appt._id, 'atendido')}>
                                             Marcar como Atendido
                                           </button>
@@ -408,10 +610,7 @@ const ClinicSchedule = () => {
 
                   <div className="d-md-none schedule-mobile-list">
                     {appointments.map((appt, index) => {
-                      const horaFormatada = new Date(appt.appointmentDate).toLocaleTimeString('pt-BR', {
-                        hour: '2-digit',
-                        minute: '2-digit'
-                      });
+                      const horaFormatada = horaDaAgenda.format(new Date(appt.appointmentDate));
 
                       const statusMeta = getStatusBadgeMeta(appt.status);
                       const isExpanded = expandedAppointmentId === appt._id;
@@ -441,6 +640,10 @@ const ClinicSchedule = () => {
                           </div>
 
                           <div className="schedule-mobile-patient">{appt.patientId?.name || 'Paciente Não Identificado'}</div>
+                          {appt.profissionalNome && <small className="d-block text-muted">{appt.profissionalNome}</small>}
+                          {appt.convenio && appt.patientId?._id && <Link className="small"
+                            to={`/dashboard/patients/${appt.patientId._id}/history?agendamento=${appt._id}&data=${selectedDate}`}>
+                            Prontuário · {appt.convenio.codigoCobertura}</Link>}
                           <small className="text-muted d-block">{appt.notes || 'Sem observações'}</small>
 
                           <button
@@ -475,6 +678,9 @@ const ClinicSchedule = () => {
                                 <button className="btn btn-outline-success schedule-touch-btn w-100" onClick={() => handleStatusChange(appt._id, 'confirmado')}>
                                   Confirmar
                                 </button>
+                                <button type="button" className="btn btn-outline-secondary schedule-touch-btn w-100" aria-haspopup="dialog" onClick={() => setAppointmentToReschedule(appt)}>
+                                  Remarcar
+                                </button>
                                 <button className="btn btn-outline-secondary schedule-touch-btn w-100" onClick={() => handleStatusChange(appt._id, 'atendido')}>
                                   Marcar como Atendido
                                 </button>
@@ -494,6 +700,15 @@ const ClinicSchedule = () => {
           </motion.div>
         </div>
       </div>
+
+      {appointmentToReschedule && (
+        <RescheduleAppointmentDialog
+          appointment={appointmentToReschedule}
+          consultarProfissional={podeEscolherProfissional || appointmentToReschedule.profissionalId === userId}
+          onClose={() => setAppointmentToReschedule(null)}
+          onRescheduled={atualizarAgenda}
+        />
+      )}
     </div>
   );
 };

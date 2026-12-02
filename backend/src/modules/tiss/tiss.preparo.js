@@ -1,5 +1,6 @@
 const Patient = require('../patients/patient.model.js');
 const User = require('../users/user.model.js');
+const { conselhos, ufs, numeroRegistroParaTiss } = require('../users/user.credenciais.js');
 const { ErroExecucao, obterExecucaoConvenio } = require('../patients/execucao.service.js');
 const { AutorizacaoTiss } = require('./tiss.autorizacao.model.js');
 const { estadoDasSessoes, lerSenhaAutorizacao } = require('./tiss.autorizacao.service.js');
@@ -7,24 +8,16 @@ const {
   CoberturaPacienteTiss, ContratoTissVersao, OperadoraTiss, EntidadeFaturadoraTiss, UnidadeExecutanteTiss,
   CatalogoTussTiss, TermoTussTiss
 } = require('./tiss.models.js');
-const { revisaoNaData } = require('./tiss.config.service.js');
+const { revisaoNaData, autorizacaoExigida } = require('./tiss.config.service.js');
 const { impressao } = require('./tiss.arquivo.js');
 const { PADROES, CENTAVOS_MAX } = require('./tiss.xml.js');
+const { lerCbosOficiais } = require('./tiss.xsd.js');
 
-const conselhos = Object.freeze({
-  CRESS: '01', COREN: '02', CRF: '03', CREFONO: '04', CREFITO: '05', CRM: '06', CRN: '07',
-  CRO: '08', CRP: '09', CRBIO: '11', CRBM: '12', CREF: '13', CRMV: '14', CRTR: '15'
-});
-const ufs = Object.freeze({
-  RO: '11', AC: '12', AM: '13', RR: '14', PA: '15', AP: '16', TO: '17', MA: '21', PI: '22',
-  CE: '23', RN: '24', PB: '25', PE: '26', AL: '27', SE: '28', BA: '29', MG: '31', ES: '32',
-  RJ: '33', SP: '35', PR: '41', SC: '42', RS: '43', MS: '50', MT: '51', GO: '52', DF: '53'
-});
 const relogio = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'America/Recife', year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
 });
-const camposProfissional = 'name conselhoProfissional numeroRegistroProfissional conselhoUf';
+const camposProfissional = 'name conselhoProfissional registroProf numeroRegistroProfissional conselhoUf cboTiss';
 const tiposComIndicacao = new Set(['02', '03', '08', '09', '10']);
 const MAX_SESSOES_EMISSAO = 300;
 
@@ -58,8 +51,8 @@ function credencial(profissional, cbo) {
   const conselho = conselhos[profissional.conselhoProfissional?.toUpperCase().trim()];
   const uf = ufs[profissional.conselhoUf?.toUpperCase().trim()];
   const nome = profissional.name;
-  const numeroConselho = profissional.numeroRegistroProfissional;
-  return conselho && uf && nome?.trim() && nome.length <= 70 && numeroConselho?.trim() && numeroConselho.length <= 15 && cbo
+  const numeroConselho = numeroRegistroParaTiss(profissional);
+  return conselho && uf && nome?.trim() && nome.length <= 70 && numeroConselho && cbo
     ? { nome, conselho, numeroConselho, uf, cbo } : null;
 }
 
@@ -114,6 +107,9 @@ async function prepararItem({ doc, sessao, dados, complemento, clinicaId, dia, l
 
   const tarifa = contrato.tarifas?.find(item => item.codigoTuss === codigoTuss);
   if (!tarifa || (tarifa.valorCentavos === 0 && !regras.permitirValorZero)) return pendencia('TISS_TARIFA_INDISPONIVEL', 'tarifa');
+  if (doc.dispensada && autorizacaoExigida(regras, tarifa)) {
+    return pendencia('TISS_AUTORIZACAO_NECESSARIA', 'contrato');
+  }
   if (!catalogoTussVersao) return pendencia('TISS_CATALOGO_NECESSARIO', 'catalogo');
   const catalogo = await ler.um(CatalogoTussTiss, { versao: catalogoTussVersao, tabela: '22' }, 'sha256');
   const termo = catalogo && await ler.um(TermoTussTiss, {
@@ -148,8 +144,13 @@ async function prepararItem({ doc, sessao, dados, complemento, clinicaId, dia, l
   if (dados.tipoAtendimento === '02' && (!complemento?.viaAcesso || !complemento?.tecnicaUtilizada)) {
     return pendencia('TISS_DADOS_CIRURGICOS_NECESSARIOS', 'viaAcesso');
   }
+  const cbos = await ler.guardar(['cbo', comunicacao], () => lerCbosOficiais(comunicacao));
+  if (cbos && dados.cboSolicitante && !cbos.has(dados.cboSolicitante)) {
+    return pendencia('TISS_CBO_INCOMPATIVEL', 'cboSolicitante');
+  }
   const equipe = [];
   for (const item of complemento?.equipe ?? []) {
+    if (cbos && !cbos.has(item.cbo)) return pendencia('TISS_CBO_INCOMPATIVEL', 'equipe');
     const profissional = await ler.um(User, { _id: item.profissionalId, clinicaId }, camposProfissional);
     const dadosEquipe = credencial(profissional, item.cbo);
     if (!dadosEquipe) return pendencia('TISS_CREDENCIAL_NECESSARIA', 'equipe');
@@ -180,10 +181,11 @@ async function prepararItem({ doc, sessao, dados, complemento, clinicaId, dia, l
 }
 
 async function prepararAutorizacao({ doc, entrada, estado, emitidas, sessoesIds, clinicaId, dia, ler, sessaoMongo, pendencia }) {
-  const dados = entrada.dados;
-  validarComplementos(dados, pendencia);
+  const dados = { ...entrada.dados };
   const paciente = await ler.um(Patient, { _id: doc.pacienteId, clinicaId }, 'name');
   const profissional = await ler.um(User, { _id: doc.solicitanteId, clinicaId }, camposProfissional);
+  if (!dados.cboSolicitante && /^\d{6}$/.test(profissional?.cboTiss ?? '')) dados.cboSolicitante = profissional.cboTiss;
+  validarComplementos(dados, pendencia);
   const solicitante = credencial(profissional, dados.cboSolicitante);
   if (!paciente) pendencia('TISS_PACIENTE_NAO_ENCONTRADO', 'paciente');
   if (!solicitante) pendencia('TISS_CREDENCIAL_NECESSARIA', 'solicitante');
@@ -222,7 +224,8 @@ async function prepararAutorizacao({ doc, entrada, estado, emitidas, sessoesIds,
           ...solicitante, codigoPrestador: dados.solicitanteDoContrato ? perfil.codigoPrestador : dados.codigoPrestadorSolicitante,
           nomeContratado: dados.solicitanteDoContrato ? perfil.entidadeNome : dados.nomeContratadoSolicitante
         },
-        autorizacao: { numeroGuia: doc.numeroGuia, data: doc.dataAutorizacao }, itens: [], totalCentavos: 0
+        ...(doc.dispensada ? {} : { autorizacao: { numeroGuia: doc.numeroGuia, data: doc.dataAutorizacao } }),
+        itens: [], totalCentavos: 0
       });
     }
     const guia = grupos.get(chave);
@@ -241,7 +244,7 @@ async function prepararAutorizacao({ doc, entrada, estado, emitidas, sessoesIds,
     if (guia.totalCentavos > CENTAVOS_MAX) pendencia('TISS_VALOR_FORA_DA_FAIXA', 'total');
     if (guia.solicitante.nomeContratado?.length > 70) pendencia('TISS_CAMPO_INCOMPATIVEL', 'nomeContratadoSolicitante');
   }
-  if (guias.length) {
+  if (guias.length && !doc.dispensada) {
     const senha = lerSenhaAutorizacao(doc);
     if (!senha && dados.validadeSenha) pendencia('TISS_CAMPO_INCOMPATIVEL', 'validadeSenha');
     for (const guia of guias) {

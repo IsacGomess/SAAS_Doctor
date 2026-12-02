@@ -3,6 +3,7 @@
     "pacoteSha256": "db8640e1c3b87085892f54f838bfcea9934439ff365798c8428559f88c13d62d",
     "diretorioNoPacote": "040300/",
     "raiz": "tissV4_03_00.xsd",
+    "tiposSimples": "tissSimpleTypesV4_03_00.xsd",
     "arquivos": {
       "tissAssinaturaDigital_v1.01.xsd": "8567690a0eb05b9681fdc575ca7c867f75bf5cb33573175b8d333617ef035221",
       "tissComplexTypesV4_03_00.xsd": "83a24d606620cd3907c5cd574a71bf9c4411a2ec9e0510979f44293fe7c5956a",

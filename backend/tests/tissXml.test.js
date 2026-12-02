@@ -5,7 +5,7 @@ const { mkdtemp, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { hashTiss, gerarXml } = require('../src/modules/tiss/tiss.xml.js');
-const { validarXmls } = require('../src/modules/tiss/tiss.xsd.js');
+const { lerCbosOficiais, validarXmls } = require('../src/modules/tiss/tiss.xsd.js');
 
 const lote = {
   numero: '000000000101', data: '2026-11-27', hora: '12:30:00',
@@ -57,7 +57,13 @@ test('o XSD oficial aceita SP/SADT sintético e recusa envelope com campo fora d
   const schemas = join(pasta, 'schema');
   execFileSync('python3', [join(__dirname, '../scripts/preparar-xsd-tiss.py'), pacote, schemas]);
   const { bytes } = gerarXml(lote);
+  const cbos = await lerCbosOficiais('04.03.00', schemas);
+  assert.ok(cbos.has('223605'));
+  assert.equal(cbos.has('000000'), false);
   await validarXmls('04.03.00', [bytes], schemas);
+  const { bytes: dispensado } = gerarXml({ ...lote, guias: lote.guias.map(({ autorizacao, ...guia }) => guia) });
+  assert.doesNotMatch(dispensado.toString('latin1'), /dadosAutorizacao|numeroGuiaOperadora/);
+  await validarXmls('04.03.00', [dispensado], schemas);
   const hashConferido = execFileSync('python3', ['-c', [
     'import hashlib, sys, xml.etree.ElementTree as ET',
     'root = ET.fromstring(sys.stdin.buffer.read())',

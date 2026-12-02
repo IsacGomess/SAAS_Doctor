@@ -1,21 +1,27 @@
 // src/modules/appointments/appointment.validation.js
 const { z } = require('zod');
+const { planoConvenio } = require('../tiss/tiss.agenda.js');
 
 const objectIdRegex = /^[0-9a-fA-F]{24}$/;
+const dataHora = z.iso.datetime({ local: true, offset: true });
 
 // Schema para criar agendamento
 const createAppointmentSchema = z.object({
     patientId: z.string().regex(objectIdRegex, "ID do paciente inválido."),
-    appointmentDate: z.string({
-        required_error: "A data e hora do agendamento são obrigatórias."
-    }).min(1, "A data não pode estar vazia."),
+    profissionalId: z.string().regex(objectIdRegex).optional(),
+    convenio: planoConvenio.optional(),
+    appointmentDate: dataHora,
     notes: z.string().max(300, "Máximo de 300 caracteres.").optional().default(''),
     isRecurring: z.boolean().optional().default(false)
 });
 
 // Schema para buscar por data
 const listAppointmentSchema = z.object({
-    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use o formato YYYY-MM-DD.")
+    date: z.iso.date()
+});
+
+const disponibilidadeSchema = listAppointmentSchema.extend({
+    profissionalId: createAppointmentSchema.shape.profissionalId
 });
 
 // Schema para atualizar status
@@ -26,4 +32,9 @@ const updateStatusSchema = z.object({
     })
 });
 
-module.exports = { createAppointmentSchema, listAppointmentSchema, updateStatusSchema };
+const rescheduleAppointmentSchema = z.object({
+    id: updateStatusSchema.shape.id,
+    body: createAppointmentSchema.pick({ appointmentDate: true }).strict()
+});
+
+module.exports = { createAppointmentSchema, listAppointmentSchema, updateStatusSchema, rescheduleAppointmentSchema, disponibilidadeSchema };

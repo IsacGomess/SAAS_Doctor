@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
 import {
   getPatientAttendanceList,
   getMedicalRecords,
@@ -12,8 +12,10 @@ import {
   signItem,
 } from '../services/medicalRecordService';
 import { getSubscription } from '../../../services/billing';
+import { getPatientAge } from '../../../utils/patientBirthDate';
 import { createPortal } from 'react-dom';
 import ClinicalSignaturesModal from './ClinicalSignaturesModal';
+import { ConfirmarProcedimentos } from './ConfirmarProcedimentos';
 
 const formatDate = (value) => {
   if (!value) return '-';
@@ -31,6 +33,11 @@ const formatCpf = (cpf = '') => {
   return digits.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4');
 };
 
+const formatPatientAge = (patient) => {
+  const age = getPatientAge(patient);
+  return age === null ? 'Não informado' : `${age} anos`;
+};
+
 const getProfessionalInfo = () => {
   const userName = localStorage.getItem('userName') || 'Profissional não identificado';
   const registroProf = localStorage.getItem('registroProf') || 'Não informado';
@@ -44,6 +51,8 @@ const getProfessionalInfo = () => {
 
 const MedicalRecordHistory = () => {
   const { patientId } = useParams();
+  const [parametros] = useSearchParams();
+  const [execucao, setExecucao] = useState(null);
   const userRole = localStorage.getItem('role') || '';
   const [subscriptionPlan, setSubscriptionPlan] = useState(null);
   const [activeTab, setActiveTab] = useState('evolution');
@@ -123,7 +132,7 @@ const MedicalRecordHistory = () => {
           getPrescriptions(patientId),
         ]);
         const currentPatient = patients.find((item) => item._id === patientId);
-        setPatient(currentPatient || { name: 'Paciente não encontrado', cpf: '', age: 'Não informado' });
+        setPatient(currentPatient || { name: 'Paciente não encontrado', cpf: '' });
         setHistory({ evolutions, medicalRecords, prescriptions });
       } catch (err) {
         setError(err?.message || 'Erro ao carregar o histórico do paciente.');
@@ -330,7 +339,7 @@ const MedicalRecordHistory = () => {
         <div><strong>CPF:</strong> {formatCpf(patientData?.cpf || '')}</div>
       </div>
       <div className="doc-patient-row mt-1">
-        <div><strong>IDADE:</strong> {patientData?.idade || patientData?.age || 'Não informado'} anos</div>
+        <div><strong>IDADE:</strong> {formatPatientAge(patientData)}</div>
         <div><strong>DATA DO REGISTRO:</strong> {formatDate(createdAt)}</div>
       </div>
       <div className="doc-patient-row mt-1">
@@ -693,6 +702,9 @@ const MedicalRecordHistory = () => {
                                   Enviar Doc. Assinado
                                 </button>
                               )}
+                              {item.podeConfirmarExecucao === true &&
+                                <button type="button" className="btn btn-sm btn-outline-secondary"
+                                  onClick={() => setExecucao(item)}>Confirmar procedimentos</button>}
                               <button onClick={() => handleCopyEvolution(item)} className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1">
                                 📋 Copiar
                               </button>
@@ -1530,7 +1542,7 @@ const MedicalRecordHistory = () => {
                 </div>
                 <div className="col-6 col-md-4 mb-3 mb-md-0">
                   <p className="mb-1 text-muted small text-uppercase" style={{ fontSize: '11px' }}>Idade</p>
-                  <h6 className="m-0 fw-bold">{patient?.idade || patient?.age || 'Não informado'} anos</h6>
+                  <h6 className="m-0 fw-bold">{formatPatientAge(patient)}</h6>
                 </div>
                 <div className="col-6 col-md-4 text-md-end">
                   <span className="badge bg-secondary py-2 px-3 text-wrap text-start">OBSERVAÇÕES: {patient?.observations || 'Nenhuma'}</span>
@@ -1566,6 +1578,8 @@ const MedicalRecordHistory = () => {
           </div>
         </div>
       </div>
+      {execucao && <ConfirmarProcedimentos key={execucao._id} pacienteId={patientId} evolucao={execucao}
+        agendamentoInicial={parametros.get('agendamento')} dataInicial={parametros.get('data')} fechar={() => setExecucao(null)} />}
     </div>
   );
 };

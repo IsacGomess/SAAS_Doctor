@@ -1,8 +1,9 @@
 const { createHash } = require('node:crypto');
 const Patient = require('../patients/patient.model.js');
+const Convenio = require('../convenios/convenio.model.js');
 const {
   OperadoraTiss, EntidadeFaturadoraTiss, UnidadeExecutanteTiss, ContratoTissVersao,
-  CoberturaPacienteTiss, CatalogoTussTiss, TermoTussTiss
+  CoberturaPacienteTiss, CatalogoTussTiss, TermoTussTiss, ConvenioOperadora
 } = require('./tiss.models.js');
 const { ErroTiss, verificarIndicesUnicos } = require('./tiss.service.js');
 const { gravarRevisaoParaEmissao } = require('./tiss.emissao.guarda.js');
@@ -119,7 +120,8 @@ function dadosCobertura(doc) {
   return {
     ...metadados(doc), pacienteId: String(doc.pacienteId), codigo: doc.codigo ?? null, versao: doc.versao ?? null,
     codigoContrato: doc.codigoContrato, ativo: doc.ativo !== false, vigenciaDeclarada: vigenciaDTO(doc.vigencia),
-    validadeCarteira: doc.validadeCarteira ?? null
+    validadeCarteira: doc.validadeCarteira ?? null,
+    ...(doc.carteira?.length > 4 && { finalCarteira: doc.carteira.slice(-4) })
   };
 }
 
@@ -146,17 +148,17 @@ async function revisaoNaData(model, filtro, data, { sessaoMongo, select = '+audi
   return doc && doc.ativo !== false && (!doc.vigencia.fim || data < doc.vigencia.fim) ? doc : null;
 }
 
-function consultarRevisao(model, filtro, { data, versao }) {
-  if (data) return revisaoNaData(model, filtro, data);
+function consultarRevisao(model, filtro, { data, versao }, select) {
+  if (data) return revisaoNaData(model, filtro, data, { select });
   if (versao !== undefined) {
-    return model.findOne({ ...filtro, versao }).select('+auditoria').read('primary').lean();
+    return model.findOne({ ...filtro, versao }).select(select).read('primary').lean();
   }
-  return ultimaRevisao(model, filtro);
+  return ultimaRevisao(model, filtro, select);
 }
 
-async function detalharRevisao(model, filtro, query) {
+async function detalharRevisao(model, filtro, query, select = '+auditoria') {
   for (let tentativa = 0; tentativa < 2; tentativa += 1) {
-    const doc = await consultarRevisao(model, filtro, query);
+    const doc = await consultarRevisao(model, filtro, query, select);
     if (!doc) return null;
     const vigencia = await vigenciaEfetiva(model, filtro, doc);
     if (!query.data || (vigencia && (!vigencia.fim || query.data < vigencia.fim))) return { doc, vigencia };
@@ -208,10 +210,14 @@ async function consultarTermo(versao, data, codigo) {
   };
 }
 
-async function consultarCodigosTuss(versao, data, codigos) {
+async function consultarTermosTuss(versao, data, codigos) {
   await catalogoPublicado(versao);
   const filtro = { ...campoTussNaData(versao, data), codigo: { $in: [...codigos] } };
-  const termos = await TermoTussTiss.find(filtro).select('codigo').read('primary').lean();
+  return TermoTussTiss.find(filtro).select('codigo termo -_id').read('primary').lean();
+}
+
+async function consultarCodigosTuss(versao, data, codigos) {
+  const termos = await consultarTermosTuss(versao, data, codigos);
   return termos.map(termo => termo.codigo);
 }
 
@@ -245,6 +251,16 @@ async function consultarContrato(clinicaId, codigo, query) {
   return { ...dadosContrato(revisao.doc, true), vigenciaEfetiva: revisao.vigencia };
 }
 
+async function exigirVinculoAtivo(clinicaId, operadoraId) {
+  const vinculos = await ConvenioOperadora.find({ clinicaId, operadoraId }).select('convenioId').read('primary').lean();
+  const ids = vinculos.map(item => item.convenioId);
+  const convenio = ids.length && await Convenio.findOne({ clinicaId, _id: { $in: ids }, ativo: true })
+    .select('_id').read('primary').lean();
+  if (!convenio) {
+    throw new ErroTiss(422, 'TISS_OPERADORA_SEM_VINCULO', 'Vincule esta operadora a um convênio ativo da clínica antes de cadastrar o contrato.');
+  }
+}
+
 async function salvarContrato(contexto, entrada) {
   const { clinicaId } = contexto;
   const { requestId, expectedRevision, ...dados } = entrada;
@@ -264,10 +280,15 @@ async function salvarContrato(contexto, entrada) {
     if (referencias.some(doc => !doc)) {
       throw new ErroTiss(404, 'TISS_REFERENCIA_INDISPONIVEL', 'Operadora, faturadora ou unidade indisponível.');
     }
+    if (!anterior) await exigirVinculoAtivo(clinicaId, dados.operadoraId);
     await validarTarifas(dados);
     return { ...dados, versao };
   });
   return { criado, dados: dadosContrato(doc, true) };
+}
+
+function autorizacaoExigida(regras, tarifa) {
+  return regras.autorizacao === 'sempre' || (regras.autorizacao === 'por_procedimento' && tarifa.exigeAutorizacao === true);
 }
 
 async function consultarTarifa(clinicaId, codigo, data, codigoTuss) {
@@ -279,14 +300,13 @@ async function consultarTarifa(clinicaId, codigo, data, codigoTuss) {
   return {
     contrato: codigo, contratoVersao: doc.versao, codigoTuss, catalogoTussVersao: termo.versao,
     valorCentavos: tarifa.valorCentavos,
-    exigeAutorizacao: doc.regras.autorizacao === 'sempre' ||
-      (doc.regras.autorizacao === 'por_procedimento' && tarifa.exigeAutorizacao === true)
+    exigeAutorizacao: autorizacaoExigida(doc.regras, tarifa)
   };
 }
 
 async function listarCoberturas(clinicaId, pacienteId, pagina) {
   await exigirPaciente(clinicaId, pacienteId);
-  return listar(CoberturaPacienteTiss, { clinicaId, pacienteId }, pagina, dadosCobertura);
+  return listar(CoberturaPacienteTiss, { clinicaId, pacienteId }, pagina, dadosCobertura, '+auditoria +carteira');
 }
 
 async function contratoDaCobertura(clinicaId, cobertura, data) {
@@ -307,11 +327,11 @@ async function resolverCoberturaVigente(clinicaId, pacienteId, codigo, data) {
 
 async function consultarCobertura(clinicaId, pacienteId, codigo, query) {
   await exigirPaciente(clinicaId, pacienteId);
-  const revisao = await detalharRevisao(CoberturaPacienteTiss, { clinicaId, pacienteId, codigo }, query);
+  const revisao = await detalharRevisao(CoberturaPacienteTiss, { clinicaId, pacienteId, codigo }, query, '+auditoria +carteira');
   if (!revisao) throw new ErroTiss(404, 'TISS_COBERTURA_NAO_ENCONTRADA', 'Cobertura não encontrada no recorte solicitado.');
   const { doc, vigencia } = revisao;
   if (query.data) await contratoDaCobertura(clinicaId, doc, query.data);
-  return { ...dadosCobertura(doc), vigenciaEfetiva: vigencia };
+  return { ...dadosCobertura(doc), vigenciaEfetiva: vigencia, ...(query.identificacao === 'carteira' && { carteira: doc.carteira ?? null }) };
 }
 
 async function salvarCobertura(contexto, entrada) {
@@ -341,5 +361,6 @@ async function salvarCobertura(contexto, entrada) {
 
 module.exports = {
   listarCadastro, criarCadastro, listarContratos, consultarContrato, salvarContrato, consultarTarifa,
-  listarCoberturas, consultarCobertura, salvarCobertura, consultarTermo, consultarCodigosTuss, resolverCoberturaVigente, revisaoNaData
+  listarCoberturas, consultarCobertura, salvarCobertura, consultarTermo, consultarCodigosTuss, consultarTermosTuss,
+  resolverCoberturaVigente, revisaoNaData, autorizacaoExigida
 };

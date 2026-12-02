@@ -61,7 +61,9 @@ async function startServer({ clienteMongo } = {}) {
 
     console.log('Conectado ao MongoDB');
 
-    app.listen(PORT, () => {
+    const hostDeTeste = process.env.NODE_ENV === 'test' && process.env.HOST;
+    const endereco = hostDeTeste ? [Number(PORT), hostDeTeste] : [PORT];
+    app.listen(...endereco, () => {
       console.log(`Server is running on port ${PORT}`);
     });
   } catch (error) {

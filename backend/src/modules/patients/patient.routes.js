@@ -26,6 +26,7 @@ routes.patch('/:patientId', patientController.updatePatient);
 routes.post('/create-medical-record', patientController.medicalRecord);
 routes.get('/:patientId/get-medical-records', patientController.getMedicalRecords);
 routes.post('/create-evolution', patientController.evolution);
+routes.get('/:patientId/evolutions/:evolucaoId/execucao', registrarExecucao);
 routes.post('/:patientId/evolutions/:evolucaoId/execucao', registrarExecucao);
 routes.get('/:patientId/get-evolutions', patientController.getEvolutions);
 routes.post('/create-prescription', patientController.prescription);

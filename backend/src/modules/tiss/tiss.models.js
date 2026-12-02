@@ -37,6 +37,8 @@ const vigenciaSchema = new Schema({
 const operadoraSchema = new Schema({
   registroAns: { type: String, required: true, match: /^\d{6}$/ },
   nome: nome(),
+  nomeBusca: { type: String, maxlength: 400, select: false },
+  origem: { type: String, enum: ['ANS_CADOP'] },
   ativa: { type: Boolean, required: true }
 }, options);
 

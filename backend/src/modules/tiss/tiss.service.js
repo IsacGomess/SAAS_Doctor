@@ -1,6 +1,7 @@
 const indicesUnicosDisponiveis = require('../../shared/indices-unicos.js');
 const Convenio = require('../convenios/convenio.model.js');
 const { CAPACIDADES_TISS, ConcessaoTiss, ConvenioOperadora, OperadoraTiss } = require('./tiss.models.js');
+const { normalizarNomeAns } = require('./tiss.catalogo-ans.js');
 
 class ErroTiss extends Error {
   constructor(status, code, message) {
@@ -19,11 +20,22 @@ async function obterCapacidades(clinicaId, usuarioId) {
   return Object.values(CAPACIDADES_TISS).filter(capacidade => concessao.capacidades.includes(capacidade));
 }
 
-async function listarOperadoras({ cursor, limite = 25 }) {
+async function listarOperadoras({ cursor, limite = 25, q }) {
   await verificarIndicesUnicos(OperadoraTiss);
 
   const filter = { ativa: true };
   if (cursor) filter.registroAns = { $gt: cursor };
+  if (q) {
+    const texto = normalizarNomeAns(q);
+    const escapar = valor => valor.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    filter.$or = [
+      { nome: new RegExp(escapar(q), 'i') },
+      { nomeBusca: new RegExp(escapar(texto || q)) }
+    ];
+    if (/^\d{1,6}$/.test(q)) {
+      filter.$or.push({ registroAns: new RegExp('^' + q) }, { registroAns: q.padStart(6, '0') });
+    }
+  }
 
   const operadoras = await OperadoraTiss.find(filter)
     .sort({ registroAns: 1 }).limit(limite + 1).select('registroAns nome').lean();
@@ -39,6 +51,38 @@ function dadosVinculo(vinculo) {
     operadoraId: String(vinculo.operadoraId),
     criadoEm: vinculo.createdAt
   };
+}
+
+async function listarVinculos(clinicaId, { cursor, limite }) {
+  const filtro = { clinicaId };
+  if (cursor) filtro._id = { $gt: cursor };
+  const vinculos = await ConvenioOperadora.find(filtro)
+    .sort({ _id: 1 }).limit(limite + 1).select('convenioId operadoraId createdAt').read('primary').lean();
+  const pagina = vinculos.slice(0, limite);
+  if (!pagina.length) return { itens: [], proximoCursor: null };
+
+  const [convenios, operadoras] = await Promise.all([
+    Convenio.find({ clinicaId, _id: { $in: pagina.map(vinculo => vinculo.convenioId) } })
+      .select('nome ativo').read('primary').lean(),
+    OperadoraTiss.find({ _id: { $in: pagina.map(vinculo => vinculo.operadoraId) } })
+      .select('nome registroAns ativa').read('primary').lean()
+  ]);
+  const conveniosPorId = new Map(convenios.map(doc => [String(doc._id), doc]));
+  const operadorasPorId = new Map(operadoras.map(doc => [String(doc._id), doc]));
+  const itens = pagina.map(vinculo => {
+    const item = dadosVinculo(vinculo);
+    const convenio = conveniosPorId.get(item.convenioId);
+    const operadora = operadorasPorId.get(item.operadoraId);
+    return {
+      ...item,
+      convenioNome: convenio?.nome ?? null,
+      convenioAtivo: convenio?.ativo === true,
+      operadoraNome: operadora?.nome ?? null,
+      registroAns: operadora?.registroAns ?? null,
+      operadoraAtiva: operadora?.ativa === true
+    };
+  });
+  return { itens, proximoCursor: vinculos.length > limite ? itens.at(-1).id : null };
 }
 
 function buscarVinculo(clinicaId, convenioId) {
@@ -99,4 +143,6 @@ async function criarVinculo({ clinicaId, usuarioId }, { convenioId, operadoraId,
   }
 }
 
-module.exports = { ErroTiss, verificarIndicesUnicos, obterCapacidades, listarOperadoras, consultarVinculo, criarVinculo };
+module.exports = {
+  ErroTiss, verificarIndicesUnicos, obterCapacidades, listarOperadoras, listarVinculos, consultarVinculo, criarVinculo
+};

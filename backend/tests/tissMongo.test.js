@@ -1,17 +1,17 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const net = require('node:net');
-const { execFileSync, spawn } = require('node:child_process');
-const { mkdtemp, realpath, rm } = require('node:fs/promises');
+const { execFileSync } = require('node:child_process');
+const { mkdtemp, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
-const { setTimeout: sleep } = require('node:timers/promises');
+const { instanciarMongo } = require('./fixtures/mongoDescartavel.cjs');
 const mongoose = require('mongoose');
 const User = require('../src/modules/users/user.model.js');
 const Patient = require('../src/modules/patients/patient.model.js');
 const Evolution = require('../src/modules/patients/evolution.model.js');
 const Appointment = require('../src/modules/appointments/appointment.model.js');
 const Clinica = require('../src/modules/clinics/clinic.model.js');
+const Convenio = require('../src/modules/convenios/convenio.model.js');
 const { ExecucaoAssistencial } = require('../src/modules/patients/execucao.model.js');
 const { confirmarExecucao, listarExecucoesConvenio } = require('../src/modules/patients/execucao.service.js');
 const { AutorizacaoTiss } = require('../src/modules/tiss/tiss.autorizacao.model.js');
@@ -87,81 +87,11 @@ test('pacote ANS 202609 passa pela importação e consulta com transporte Mongoo
   await importarEConsultar({ catalogo, termos });
 });
 
-function portaLocal() {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address();
-      server.close(error => error ? reject(error) : resolve(port));
-    });
-  });
-}
-
-async function instanciarMongo(t) {
-  const porta = await portaLocal();
-  const pasta = await realpath(await mkdtemp(join(tmpdir(), 'med1-tiss-mongod-')));
-  const args = [
-    '--dbpath', pasta, '--bind_ip', '127.0.0.1', '--port', String(porta), '--nounixsocket', '--quiet'
-  ];
-  if (replicaSet) args.push('--replSet', 'med1TissFixture', '--oplogSize', '64');
-  const child = spawn('mongod', args, { stdio: 'ignore' });
-  let erroProcesso;
-  child.once('error', erro => { erroProcesso = erro; });
-  const encerrado = new Promise(resolve => child.once('close', resolve));
-  t.after(async () => {
-    try {
-      await mongoose.disconnect();
-    } finally {
-      if (child.pid && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
-      const prazo = setTimeout(() => child.kill('SIGKILL'), 5_000).unref();
-      try {
-        await encerrado;
-      } finally {
-        clearTimeout(prazo);
-        await rm(pasta, { recursive: true, force: true });
-      }
-    }
-  });
-
-  const uri = 'mongodb://127.0.0.1:' + porta + '/med1_tiss_fixture?directConnection=true';
-  const options = { serverSelectionTimeoutMS: 400, autoCreate: false, autoIndex: false };
-  const limite = Date.now() + 12_000;
-  while (Date.now() < limite) {
-    if (erroProcesso) throw erroProcesso;
-    if (child.exitCode !== null) throw new Error('mongod descartável saiu antes da verificação.');
-    try {
-      await mongoose.connect(uri, options);
-    } catch (error) {
-      if (error.name !== 'MongooseServerSelectionError') throw error;
-      await sleep(150);
-      continue;
-    }
-    const admin = mongoose.connection.db.admin();
-    const opts = await admin.command({ getCmdLineOpts: 1 });
-    assert.equal(await realpath(opts.parsed.storage.dbPath), pasta);
-    assert.equal(opts.parsed.net.bindIp, '127.0.0.1');
-    assert.equal(opts.parsed.net.port, porta);
-    assert.equal(mongoose.connection.name, 'med1_tiss_fixture');
-    if (replicaSet) {
-      assert.equal(opts.parsed.replication.replSetName ?? opts.parsed.replication.replSet, 'med1TissFixture');
-      await admin.command({ replSetInitiate: { _id: 'med1TissFixture', members: [{ _id: 0, host: '127.0.0.1:' + porta }] } });
-      for (let tentativa = 0; tentativa < 60; tentativa += 1) {
-        if ((await admin.command({ hello: 1 })).isWritablePrimary) return;
-        await sleep(150);
-      }
-      throw new Error('O replica set descartável não elegeu um primário.');
-    }
-    return;
-  }
-  throw new Error('A instância descartável não ficou disponível.');
-}
-
 test('MongoDB descartável impõe unicidade por clínica e preserva cadastros legados', {
   skip: process.env.TISS_TEST_MONGOD !== '1' ? 'Opte com TISS_TEST_MONGOD=1 para iniciar um mongod próprio.' : false,
   timeout: 50_000
 }, async t => {
-  await instanciarMongo(t);
+  await instanciarMongo(t, { replicaSet });
   if (replicaSet) await GuardaEmissaoTiss.createCollection();
   const modelos = [
     OperadoraTiss, ConcessaoTiss, ConvenioOperadora, EntidadeFaturadoraTiss, UnidadeExecutanteTiss,
@@ -210,6 +140,11 @@ test('MongoDB descartável impõe unicidade por clínica e preserva cadastros le
   assert.notEqual((await criarCadastro('entidade', b, entrada)).dados.id, um.dados.id);
 
   const operadora = await OperadoraTiss.create({ registroAns: '001234', nome: 'Operadora Sintética', ativa: true });
+  const convenioLocal = await Convenio.create({ clinicaId: a.clinicaId, nome: 'Convênio sintético', ativo: true });
+  await ConvenioOperadora.create({
+    clinicaId: a.clinicaId, convenioId: convenioLocal._id, operadoraId: operadora._id, criadoPor: a.usuarioId,
+    requestId: '00000000-0000-4000-8000-000000000030'
+  });
   const unidade = await UnidadeExecutanteTiss.create({ clinicaId: a.clinicaId, codigo: 'SIM-U', nome: 'Unidade Sintética' });
   const contrato = {
     codigo: 'SIM-C', operadoraId: String(operadora._id), entidadeFaturadoraId: um.dados.id,

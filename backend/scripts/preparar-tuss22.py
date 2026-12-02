@@ -11,14 +11,12 @@ from pathlib import Path
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
-VERSAO = "202609"
-TABELA = "22"
-SHA256 = "7f3d7a9794a8929fddd6f13af26dd9496087bf8b8670f275bd7ecd9a2f64172d"
-FONTE = (
-    "https://www.ans.gov.br/arquivos/extras/tiss/"
-    "Padrao_TISS_Representacao_de_Conceitos_em_Saude_202609.zip"
-)
-TOTAL_TERMOS = 5969
+MANIFESTO = Path(__file__).resolve().parents[1] / "src/modules/tiss/tiss.tuss.json"
+EDICAO = json.loads(MANIFESTO.read_text(encoding="utf8"))
+VERSAO = EDICAO["versao"]
+TABELA = EDICAO["tabela"]
+SHA256 = EDICAO["sha256"]
+TOTAL_TERMOS = EDICAO["totalTermos"]
 NS = {"x": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 COLUNAS = {
     "A": "Código do Termo",
@@ -95,9 +93,7 @@ def preparar(pacote):
                 raise ValueError("Planilha da tabela 22 ausente ou ambígua.")
             termos = termos_da_planilha(edicao.read(nomes[0]))
     return {
-        "catalogo": {
-            "versao": VERSAO, "tabela": TABELA, "fonte": FONTE, "sha256": SHA256, "totalTermos": len(termos)
-        },
+        "catalogo": EDICAO,
         "termos": termos,
     }
 

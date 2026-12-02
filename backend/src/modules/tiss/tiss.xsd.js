@@ -26,14 +26,29 @@ function validarBytes(bytes, xsd) {
   });
 }
 
+async function lerArquivoVerificado(diretorio, nome, sha) {
+  const bytes = await readFile(join(diretorio, nome)).catch(() => { throw falhaXsd(); });
+  if (createHash('sha256').update(bytes).digest('hex') !== sha) throw falhaXsd();
+  return bytes;
+}
+
+async function lerCbosOficiais(versao, diretorio = process.env.TISS_XSD_DIR) {
+  if (!diretorio) return null;
+  const spec = Object.hasOwn(manifesto, versao) && manifesto[versao];
+  if (!spec?.tiposSimples) throw falhaXsd();
+  const arquivo = await lerArquivoVerificado(diretorio, spec.tiposSimples, spec.arquivos[spec.tiposSimples]);
+  const bloco = arquivo.toString('latin1').match(/<simpleType name="dm_CBOS">([\s\S]*?)<\/simpleType>/)?.[1];
+  const enumeracoes = (bloco ?? '').matchAll(/<enumeration value="(\d{6})"\s*\/>/g);
+  const cbos = new Set(Array.from(enumeracoes, ([, codigo]) => codigo));
+  if (!cbos.size) throw falhaXsd();
+  return cbos;
+}
+
 async function validarXmls(versao, documentos, diretorio = process.env.TISS_XSD_DIR) {
   const spec = Object.hasOwn(manifesto, versao) && manifesto[versao];
   if (!spec || !diretorio) throw falhaXsd();
-  const arquivos = await Promise.all(Object.entries(spec.arquivos).map(async ([nome, sha]) => {
-    const bytes = await readFile(join(diretorio, nome)).catch(() => { throw falhaXsd(); });
-    if (createHash('sha256').update(bytes).digest('hex') !== sha) throw falhaXsd();
-    return [nome, bytes];
-  }));
+  const arquivos = await Promise.all(Object.entries(spec.arquivos).map(async ([nome, sha]) =>
+    [nome, await lerArquivoVerificado(diretorio, nome, sha)]));
 
   const pasta = await mkdtemp(join(tmpdir(), 'med1-tiss-xsd-')).catch(() => { throw falhaXsd(); });
   try {
@@ -50,4 +65,4 @@ async function validarXmls(versao, documentos, diretorio = process.env.TISS_XSD_
   }
 }
 
-module.exports = { validarXmls, LIMITE_XML };
+module.exports = { lerCbosOficiais, validarXmls, LIMITE_XML };

@@ -4,17 +4,25 @@ import { useAuth } from '../../../hooks/useAuth';
 import api from '../../../services/api';
 import { addMembro, getMembros, deleteMembro } from '../../clinic/hooks/membroService';
 import { getSubscription } from '../../../services/billing';
+import { CredenciaisTiss } from '../../clinic/pages/CredenciaisTiss';
+import { ConfiguracoesTiss } from '../../tiss/ConfiguracoesTiss';
+import { Drawer } from '../../tiss/PainelTiss';
+import { capacidadesTiss } from '../../tiss/tissApi';
+import { useCapacidadesTiss } from '../../tiss/operacaoTiss';
+import '../../tiss/FaturamentoTiss.css';
 import './ClinicaOnboarding.css';
 
 function ClinicaOnboarding() {
   const auth = useAuth();
+  const capacidades = useCapacidadesTiss();
+  const [cadastroTiss, setCadastroTiss] = useState(false);
+  const [membroTiss, setMembroTiss] = useState(null);
   const navigate = useNavigate();
   const fromClinicCheckout = useLocation().state?.fromClinicCheckout === true;
   const [clinica, setClinica] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isLoadingPlan, setIsLoadingPlan] = useState(true);
   const [subscriptionPlan, setSubscriptionPlan] = useState(null);
-  const [currentUserId, setCurrentUserId] = useState(null);
   const [membros, setMembros] = useState([]);
   const [isLoadingMembros, setIsLoadingMembros] = useState(false);
   
@@ -42,8 +50,7 @@ function ClinicaOnboarding() {
   const [errorMembro, setErrorMembro] = useState(null);
   const [deletingMembroId, setDeletingMembroId] = useState(null);
   const [editingMemberId, setEditingMemberId] = useState(null);
-  const [editingMemberData, setEditingMemberData] = useState({ email: '', registroProf: '', name: '' });
-  const [adminEditingRegistro, setAdminEditingRegistro] = useState(false);
+  const [editingMemberData, setEditingMemberData] = useState({ email: '', name: '' });
   const [convenios, setConvenios] = useState([]);
   const [isLoadingConvenios, setIsLoadingConvenios] = useState(false);
   const [newConvenioName, setNewConvenioName] = useState("");
@@ -53,9 +60,6 @@ function ClinicaOnboarding() {
   const [savingProfessionalData, setSavingProfessionalData] = useState(false);
   const [professionalForm, setProfessionalForm] = useState({
     profissao: '',
-    conselhoProfissional: '',
-    conselhoUf: '',
-    numeroRegistroProfissional: '',
     valorParticularPadrao: ''
   });
 
@@ -117,9 +121,6 @@ function ClinicaOnboarding() {
         const user = response.data.user;
         setProfessionalForm({
           profissao: user.profissao || '',
-          conselhoProfissional: user.conselhoProfissional || '',
-          conselhoUf: user.conselhoUf || '',
-          numeroRegistroProfissional: user.numeroRegistroProfissional || user.registroProf || '',
           valorParticularPadrao: user.valorParticularPadrao ?? ''
         });
       } catch (err) {
@@ -148,13 +149,6 @@ function ClinicaOnboarding() {
           setClinica(response.data.clinica);
           loadMembros();
           loadConvenios();
-          // set current user id if available
-          try {
-            const me = await api.get('/api/users/me');
-            setCurrentUserId(me.data.user?._id || null);
-          } catch (e) {
-            // ignore
-          }
         }
       } catch (err) {
         console.error('Erro ao buscar clínica:', err);
@@ -376,10 +370,6 @@ function ClinicaOnboarding() {
 
     const payload = {
       profissao: professionalForm.profissao.trim() || null,
-      conselhoProfissional: professionalForm.conselhoProfissional.trim() || null,
-      conselhoUf: professionalForm.conselhoUf.trim().toUpperCase() || null,
-      numeroRegistroProfissional: professionalForm.numeroRegistroProfissional.trim() || null,
-      registroProf: professionalForm.numeroRegistroProfissional.trim() || null,
       valorParticularPadrao: normalizedValue
     };
 
@@ -392,9 +382,6 @@ function ClinicaOnboarding() {
       setProfessionalForm((prev) => ({
         ...prev,
         profissao: user.profissao || '',
-        conselhoProfissional: user.conselhoProfissional || '',
-        conselhoUf: user.conselhoUf || '',
-        numeroRegistroProfissional: user.numeroRegistroProfissional || user.registroProf || '',
         valorParticularPadrao: user.valorParticularPadrao ?? ''
       }));
 
@@ -418,6 +405,13 @@ function ClinicaOnboarding() {
     } finally {
       setSavingProfessionalData(false);
     }
+  };
+
+  const salvarMinhasCredenciais = (usuario) => {
+    if (usuario.registroProf) localStorage.setItem('registroProf', usuario.registroProf);
+    else localStorage.removeItem('registroProf');
+    window.dispatchEvent(new CustomEvent('user-profile-updated'));
+    auth.refreshUserInfo();
   };
 
 
@@ -448,33 +442,6 @@ function ClinicaOnboarding() {
               />
             </label>
 
-            <div className="onboarding-two-col-grid">
-              <label>
-                UF do conselho
-                <input
-                  type="text"
-                  name="conselhoUf"
-                  value={professionalForm.conselhoUf}
-                  onChange={handleProfessionalFieldChange}
-                  maxLength={2}
-                  placeholder="Ex: PE"
-                  className="onboarding-input onboarding-input-uppercase"
-                />
-              </label>
-
-              <label>
-                Número de registro
-                <input
-                  type="text"
-                  name="numeroRegistroProfissional"
-                  value={professionalForm.numeroRegistroProfissional}
-                  onChange={handleProfessionalFieldChange}
-                  placeholder="Ex: 12345"
-                  className="onboarding-input"
-                />
-              </label>
-            </div>
-
             <label>
               Valor particular padrão (R$)
               <input
@@ -502,6 +469,10 @@ function ClinicaOnboarding() {
               {savingProfessionalData ? 'Salvando...' : 'Salvar dados profissionais'}
             </button>
           </form>
+          <details className="border rounded p-3 mt-3">
+            <summary>Credenciais e horários de trabalho</summary>
+            <div className="mt-3"><CredenciaisTiss salvo={salvarMinhasCredenciais} /></div>
+          </details>
         </div>
       ) : auth.clinicaId && clinica ? (
         <div className="card p-4 mb-4 onboarding-surface-card">
@@ -512,51 +483,16 @@ function ClinicaOnboarding() {
           <p><strong>Telefone:</strong> {clinica.phone || 'Não informado'}</p>
           <p><strong>E-mail:</strong> {clinica.email || 'Não informado'}</p>
           <p><strong>Administrador:</strong> {clinica.donoId && clinica.donoId.name ? clinica.donoId.name : auth.userName}</p>
-          {clinica.donoId && currentUserId && clinica.donoId._id === currentUserId && (
-            <div style={{ marginTop: 8 }}>
-              <label style={{ display: 'block', fontSize: 13, color: '#333', marginBottom: 6 }}>Seu Número de Registro Profissional</label>
-              <div className="onboarding-inline-actions">
-                <input
-                  type="text"
-                  value={clinica.donoId.registroProf || ''}
-                  onChange={(e) => {
-                    setClinica((prev) => ({
-                      ...prev,
-                      donoId: { ...prev.donoId, registroProf: e.target.value }
-                    }));
-                  }}
-                  placeholder="Ex: CRM12345"
-                  disabled={!!clinica.donoId.registroProf && !adminEditingRegistro}
-                  className="onboarding-input"
-                  style={{ flex: 1 }}
-                />
-                <button
-                  onClick={async () => {
-                    // se já existe registro e não está em edição, entra em modo edição
-                    if (!adminEditingRegistro && clinica.donoId.registroProf) {
-                      setAdminEditingRegistro(true);
-                      return;
-                    }
-
-                    try {
-                      const resp = await api.patch('/api/users/me', { registroProf: clinica.donoId.registroProf });
-                      loadMembros();
-                      const updatedUser = resp.data.user;
-                      setMessage('Registro profissional salvo com sucesso!');
-                      localStorage.setItem('registroProf', updatedUser.registroProf || '');
-                      setAdminEditingRegistro(false);
-                      auth.refreshUserInfo();
-                    } catch (err) {
-                      console.error('Erro ao salvar registroProf:', err);
-                      setError('Não foi possível salvar o número de registro');
-                    }
-                  }}
-                  className="onboarding-primary-btn"
-                  style={{ padding: '8px 12px' }}
-                >{adminEditingRegistro || !clinica.donoId.registroProf ? 'Salvar' : 'Editar'}</button>
-              </div>
-            </div>
-          )}
+          {capacidades.includes(capacidadesTiss.configurar) && <details className="border rounded p-3 mb-3">
+            <summary onClick={() => setCadastroTiss(true)}>Dados do prestador para o TISS</summary>
+            {cadastroTiss && <div className="tiss-app p-0 mt-3">
+              <ConfiguracoesTiss clinica={clinica} cadastroInicial="/entidades-faturadoras" />
+            </div>}
+          </details>}
+          {localStorage.getItem('role') !== 'recepcionista' && <details className="border rounded p-3 mb-3">
+            <summary>Minhas credenciais e horários de trabalho</summary>
+            <div className="mt-3"><CredenciaisTiss salvo={salvarMinhasCredenciais} /></div>
+          </details>}
         </div>
       ) : (
         <div className="card p-4 onboarding-surface-card">
@@ -766,7 +702,6 @@ function ClinicaOnboarding() {
                         <div style={{ display: 'grid', gap: 6 }}>
                           <input style={{ padding: 8, borderRadius: 6, border: '1px solid #ccc' }} value={editingMemberData.name} onChange={(e) => setEditingMemberData(prev => ({ ...prev, name: e.target.value }))} />
                           <input style={{ padding: 8, borderRadius: 6, border: '1px solid #ccc' }} value={editingMemberData.email} onChange={(e) => setEditingMemberData(prev => ({ ...prev, email: e.target.value }))} />
-                          <input style={{ padding: 8, borderRadius: 6, border: '1px solid #ccc' }} value={editingMemberData.registroProf} onChange={(e) => setEditingMemberData(prev => ({ ...prev, registroProf: e.target.value }))} placeholder="Registro Profissional" />
                         </div>
                       ) : (
                         <>
@@ -794,11 +729,10 @@ function ClinicaOnboarding() {
                           <button
                             onClick={async () => {
                               try {
-                                const payload = { email: editingMemberData.email, registroProf: editingMemberData.registroProf, name: editingMemberData.name };
-                                const resp = await api.patch(`/api/users/membros/${membro._id}`, payload);
+                                const resp = await api.patch(`/api/users/membros/${membro._id}`, editingMemberData);
                                 setMessageMembro('Membro atualizado com sucesso!');
                                 setEditingMemberId(null);
-                                setEditingMemberData({ email: '', registroProf: '', name: '' });
+                                setEditingMemberData({ email: '', name: '' });
                                 if (localStorage.getItem('userId') === membro._id) {
                                   if (resp.data.membro.registroProf) localStorage.setItem('registroProf', resp.data.membro.registroProf);
                                   if (resp.data.membro.email) localStorage.setItem('userEmail', resp.data.membro.email);
@@ -812,7 +746,7 @@ function ClinicaOnboarding() {
                             }}
                             style={{ padding: '6px 12px', borderRadius: 20, border: 'none', background: '#2d8f6f', color: '#fff', cursor: 'pointer', fontSize: 12 }}
                           >Salvar</button>
-                          <button onClick={() => { setEditingMemberId(null); setEditingMemberData({ email: '', registroProf: '', name: '' }); }} style={{ padding: '6px 12px', borderRadius: 20, border: 'none', background: '#ccc', color: '#222', cursor: 'pointer', fontSize: 12 }}>Cancelar</button>
+                          <button onClick={() => { setEditingMemberId(null); setEditingMemberData({ email: '', name: '' }); }} style={{ padding: '6px 12px', borderRadius: 20, border: 'none', background: '#ccc', color: '#222', cursor: 'pointer', fontSize: 12 }}>Cancelar</button>
                         </>
                       ) : (
                         <>
@@ -838,11 +772,15 @@ function ClinicaOnboarding() {
                             <button
                               onClick={() => {
                                 setEditingMemberId(membro._id);
-                                setEditingMemberData({ email: membro.email || '', registroProf: membro.registroProf || '', name: membro.name || '' });
+                                setEditingMemberData({ email: membro.email || '', name: membro.name || '' });
                               }}
                               style={{ padding: '6px 12px', borderRadius: 20, border: 'none', background: '#1976d2', color: '#fff', cursor: 'pointer', fontSize: 12 }}
                             >Editar</button>
                           )}
+                          {localStorage.getItem('role') === 'administrador' && membro._id !== auth.userId &&
+                            membro.role !== 'recepcionista' && <button type="button" className="btn btn-sm btn-outline-secondary"
+                              aria-label={`Credenciais TISS de ${membro.name}`}
+                              onClick={() => setMembroTiss(membro)}>Credenciais e horários</button>}
                         </>
                       )}
                     </div>
@@ -948,6 +886,10 @@ function ClinicaOnboarding() {
           </div>
         </div>
       )}
+      {membroTiss && <Drawer titulo="Credenciais e horários de trabalho" contexto={membroTiss.name} fechar={() => setMembroTiss(null)}>
+        <CredenciaisTiss membro={membroTiss} cancelar={() => setMembroTiss(null)}
+          salvo={() => { setMembroTiss(null); loadMembros(); setMessageMembro('Credenciais salvas. Horários atualizados.'); }} />
+      </Drawer>}
     </div>
   );
 }

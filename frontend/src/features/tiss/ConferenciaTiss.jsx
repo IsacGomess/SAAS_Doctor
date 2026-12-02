@@ -221,7 +221,7 @@ export function EditarGuia({ guia, complemento, problemas, selecionadas, podeCom
     salvar({ dados: dadosDaGuia(dados), linhas: revisadas });
   }
 
-  return <Drawer titulo={guia.pacienteNome ?? 'Paciente indisponível'} contexto={`Autorização ${guia.numeroGuia}`}
+  return <Drawer titulo={guia.pacienteNome ?? 'Paciente indisponível'} contexto={guia.dispensada ? 'Dispensa contratual' : `Autorização ${guia.numeroGuia}`}
     fechar={fechar} rodape={<><button type="button" className="tiss-acao" onClick={fechar}>Voltar</button>
       <button form={idForm} className="tiss-acao tiss-primaria">Salvar dados da guia</button></>}>
     <dl className="tiss-fatos">
@@ -230,7 +230,13 @@ export function EditarGuia({ guia, complemento, problemas, selecionadas, podeCom
       <div><dt>Contrato</dt><dd>{abrirContrato ? <button type="button" className="tiss-link" onClick={abrirContrato}>{guia.codigoContrato}</button> : guia.codigoContrato}</dd></div>
     </dl>
     {muitosDados && <Aviso tom="erro"><strong>Pendências impeditivas</strong><Pendencias itens={problemas} sessoes={guia.sessoes} /></Aviso>}
-    <h3>Sessões da autorização</h3>
+    {problemas.some(item => ['cobertura', 'carteira'].includes(item.campo)) &&
+      <Link className="tiss-link" to="/dashboard/patients" state={{ pacienteTiss: { _id: guia.pacienteId, name: guia.pacienteNome } }}>
+        Revisar cobertura do beneficiário
+      </Link>}
+    {problemas.some(item => ['solicitante', 'equipe'].includes(item.campo)) &&
+      <Link className="tiss-link" to="/dashboard/clinica">Revisar credenciais profissionais</Link>}
+    <h3>Sessões realizadas</h3>
     <div className="tiss-sessoes">
       {guia.sessoes.map(sessao => {
         const bloqueios = pendencias(sessao);

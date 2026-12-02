@@ -7,6 +7,7 @@ O checkout original do MED1 na branch `faturamento` contém a fundação (`f22f4
 - [Contratos implementados e fronteiras futuras](CONTRATOS.md)
 - [Pesquisa pública e decisões de homologação](PESQUISA.md)
 - [Motor SP/SADT, contratos e verificação isolada](MOTOR.md)
+- [Auditoria operacional, correções e aceite da jornada](AUDITORIA-OPERACIONAL.md)
 
 O acervo original está em `Documents/ChatGPT/Med1pe DEV/plans/med1-tiss/`. Ele contém `plano.md` e `plano.html`, `matriz.md` e `matriz.html`, `prototipo.html` e seus arquivos locais, `fluxo.html`, `CONTEXTO-DA-SESSAO.md` e `evidencias/`. O acervo preserva a matriz ANS e as referências de interface, incluindo as verificações anteriores do protótipo em desktop e celular. A sessão interativa do Plan Canvas depende de loopback, que o sandbox retornou como `EPERM`. O plano renderizado localmente está disponível no acervo.
 
@@ -25,9 +26,11 @@ O acervo original está em `Documents/ChatGPT/Med1pe DEV/plans/med1-tiss/`. Ele 
 | Testes | `tissModels.test.js` e `tissRoutes.test.js` exercitam schemas e Express em processo. `tissMongo.test.js` prepara a verificação em uma instância MongoDB descartável. |
 | Continuidade | `docs/tiss/` registra a entrega, a pesquisa e os contratos. |
 
-O catálogo ANS aceita qualquer operadora identificada pelo registro. A preparação TUSS cobre a tabela 22. A publicação controlada dos catálogos e a homologação com o faturista e com as operadoras seguem pendentes.
+O perfil de testes pode publicar o relatório oficial de operadoras ANS e a tabela TUSS 22. As clínicas vinculam convênios a operadoras do catálogo. A homologação com o faturista e com as operadoras segue pendente.
 
 O backend pode habilitar o TISS no `npm run dev` e provisionar a concessão da conta administrativa indicada em um perfil de teste local. [Configuração de desenvolvimento](DESENVOLVIMENTO.md)
+
+Os cadastros do prestador, as coberturas, as autorizações, o planejamento e a confirmação clínica compõem o fluxo operacional no Dashboard. [Auditoria, fluxo e roteiro E2E](OPERACAO.md)
 
 ## Verificação local
 
@@ -94,4 +97,4 @@ O piloto de portal e as medições na interface continuam pendentes. A meta é c
 
 ## Backlog da agenda
 
-Disponibilidade individual por profissional, unidade e especialidade, com faixas de trabalho no fuso da clínica, duração por procedimento, bloqueios, exceções e agendamentos recorrentes. A prevenção de conflitos pertence ao domínio Agenda e precisa cobrir gravações concorrentes e mudanças em séries. O adaptador futuro deve preservar uma referência estável de agendamento para rastreabilidade. Elegibilidade e cobrança continuam a usar a execução clínica confirmada e a autorização individual quando exigida. A disponibilidade e a agenda atuais estão fora desta entrega.
+A revisão operacional oferece jornada semanal por profissional, intervalos de 30 minutos em Recife e checagem de conflitos na recorrência existente. Permanecem no backlog disponibilidade por unidade e especialidade, duração por procedimento, fuso configurável, bloqueios, exceções e edição de séries. Elegibilidade e cobrança continuam a usar a execução clínica confirmada e a autorização quando exigida.

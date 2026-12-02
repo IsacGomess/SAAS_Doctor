@@ -4,7 +4,7 @@ const { mkdtemp, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { mongo: { MongoClient, ObjectId } } = require('mongoose');
+const { mongo: { MongoClient, MongoServerError, ObjectId } } = require('mongoose');
 const { lerPerfilTissDev, prepararTissDev, ErroTissDev } = require('../src/modules/tiss/tiss.dev.js');
 const { CAPACIDADES_TISS } = require('../src/modules/tiss/tiss.models.js');
 
@@ -41,8 +41,14 @@ function simularMongo(t, {
   const db = {
     databaseName,
     listCollections(filtro, opcoes) {
-      assert.equal(opcoes.nameOnly, true);
-      return { toArray: async () => filtro.name.$in.filter(nome => nomes.includes(nome)).map(name => ({ name })) };
+      assert.deepEqual(opcoes, { nameOnly: true });
+      return { toArray: async () => {
+        if (filtro.name?.$in) {
+          throw new MongoServerError({ code: 8000, errmsg: "can't get regex from filter doc not a regex" });
+        }
+        assert.deepEqual(filtro, {});
+        return nomes.map(name => ({ name }));
+      } };
     },
     collection(nome) {
       if (nome === 'users') return { find(filtro, opcoes) {
@@ -171,7 +177,11 @@ test('conta ausente, ambígua, inativa ou sem vínculo válido recebe zero grava
 
 test('perfil concede as cinco permissões uma vez por par de clínica e usuário e preserva outra clínica', async t => {
   const externa = { clinicaId: new ObjectId(), usuarioId, capacidades: ['tiss.read'], revogadoEm: null };
-  const { registros, escritas, encerrar } = simularMongo(t, { registros: [externa], primeiraDisputa: true });
+  const { registros, escritas, encerrar } = simularMongo(t, {
+    nomes: ['appointments', ...colecoesTeste, 'tiss_concessoes'],
+    registros: [externa],
+    primeiraDisputa: true
+  });
   const cliente = await prepararTissDev(perfil, env);
   assert.ok(cliente instanceof MongoClient);
   await prepararTissDev(perfil, env);

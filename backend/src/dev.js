@@ -9,7 +9,8 @@ async function iniciar() {
   let clienteMongo;
   if (perfil) {
     process.env.NODE_ENV ??= 'development';
-    clienteMongo = await prepararTissDev(perfil, process.env);
+    const { prepararRecursosTissDev } = require('./modules/tiss/tiss.dev-recursos.js');
+    clienteMongo = await prepararTissDev(perfil, process.env, prepararRecursosTissDev);
     process.env.TISS_ENABLED = 'true';
     console.log('[TISS dev] Habilitado para a conta de teste configurada.');
   }
