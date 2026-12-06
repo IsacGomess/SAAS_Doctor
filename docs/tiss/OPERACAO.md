@@ -39,7 +39,15 @@ A agenda usa horários de 30 minutos no fuso de Recife e bloqueia sobreposiçõe
 
 ## E2E com MongoDB real
 
-Executar no Terminal do Mac, com **Permitir Automação Remota** ativado no menu **Desenvolvedor** do Safari e com `mongod`, Node.js, Python 3 e `xmllint` no `PATH`. O comando executa somente a jornada de navegador. O teste inicia Vite, Express e um replica set próprio em loopback, com URI descartável e chaves sintéticas em ambiente limpo.
+O executor principal é Playwright com Chromium. No Terminal do Mac, com Node.js, `mongod`, Python 3 e `xmllint` no `PATH`, instale as dependências e o navegador.
+
+```sh
+cd "/Users/isacgomesdasilvajunior/Documents/project/SAAS_Doctor/backend" &&
+npm ci &&
+npx --no-install playwright install chromium
+```
+
+O comando a seguir executa somente a jornada de navegador. O teste inicia Vite, Express e um replica set próprio em loopback, com URI descartável e chaves sintéticas em ambiente limpo.
 
 ```sh
 cd "/Users/isacgomesdasilvajunior/Documents/project/SAAS_Doctor/backend" &&
@@ -50,9 +58,11 @@ env -i PATH="$PATH" NODE_ENV=test TISS_UI_E2E=1 \
   node --test --test-reporter=spec tests/tissOperacaoE2e.test.js
 ```
 
-O E2E usa os catálogos públicos CADOP e TUSS oficiais e mantém contas, dados de carteirinha e registros clínicos sintéticos. O teste compara o XML baixado com o XSD oficial e escreve novas capturas em `docs/tiss/evidencias/operacao-refinada/`. As capturas da jornada anterior permanecem em `docs/tiss/evidencias/operacao-local/`.
+O E2E usa os catálogos públicos CADOP e TUSS oficiais e mantém contas, dados de carteirinha e registros clínicos sintéticos. O Chromium verifica o arquivo entregue pelo evento de download do navegador, o hash e o XSD oficial. As capturas do Chromium ficam em `backend/.cache/tiss-e2e/chromium/`.
 
-Em caso de falha, o terminal informa um diretório exclusivo em `backend/.cache/tiss-e2e/falha-*`. O arquivo `contexto.json` registra a última ação, a situação do alvo, eventual elemento sobreposto, código do WebDriver, status HTTP e validação dos campos do formulário. Com a sessão disponível, o teste também grava `screenshot.png` e `dom.txt`. Os valores de campos de credenciais são omitidos no DOM textual e no contexto do formulário. A captura ocorre antes do encerramento da sessão.
+Em caso de falha, o terminal informa um diretório exclusivo em `backend/.cache/tiss-e2e/falha-*`. Com a sessão disponível, o teste grava `screenshot.png`, `dom.txt` e o contexto da última ação. Chromium também grava `trace.zip`, que pode ser aberto com `npx --no-install playwright show-trace .cache/tiss-e2e/falha-XXXXXX/trace.zip` a partir de `backend`. O contexto e o DOM textual omitem valores de campos de credenciais. O trace inclui tráfego e dados sintéticos da sessão e deve ser lido localmente.
+
+Para a verificação complementar no Safari, ative **Permitir Automação Remota** no menu **Desenvolvedor** e acrescente `TISS_UI_E2E_BROWSER=safari` ao comando, após `TISS_UI_E2E=1`. O Safari percorre os mesmos cenários e escreve as capturas em `backend/.cache/tiss-e2e/safari/`.
 
 ### Execução real relatada pelo mantenedor
 

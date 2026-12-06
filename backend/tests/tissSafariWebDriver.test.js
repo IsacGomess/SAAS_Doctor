@@ -1,7 +1,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { runInNewContext } = require('node:vm');
-const { lerRespostaWebDriver, scriptNaPagina, inspecionarClique, preencherCampo } = require('./fixtures/safariWebDriver.cjs');
+const { lerRespostaWebDriver, repetirLeituraDoDocumento, scriptNaPagina, inspecionarClique, preencherCampo } =
+  require('./fixtures/safariWebDriver.cjs');
 
 test('o WebDriver informa o código W3C mesmo se a mensagem do clique estiver vazia', async () => {
   const resposta = new Response(JSON.stringify({ value: { error: 'element click intercepted', message: '' } }), { status: 400 });
@@ -12,6 +13,40 @@ test('o WebDriver informa o código W3C mesmo se a mensagem do clique estiver va
   const semJson = new Response('resposta do driver', { status: 500 });
   await assert.rejects(lerRespostaWebDriver(semJson, 'GET', '/status'), { statusHttp: 500, codigo: 'falha HTTP' });
   assert.equal(await lerRespostaWebDriver(new Response(null, { status: 204 }), 'DELETE', '/session/abc'), null);
+});
+
+const respostaSemFrame = () => lerRespostaWebDriver(
+  new Response(JSON.stringify({ value: { error: 'no such frame', message: '' } }), { status: 404 }),
+  'POST', '/session/abc/execute/sync');
+
+test('a leitura do documento se recupera após perder o frame durante a navegação', async () => {
+  let leituras = 0;
+  const pausas = [];
+  const resultado = await repetirLeituraDoDocumento(async () => ++leituras === 1 ? respostaSemFrame() : 'documento pronto',
+    async ms => { pausas.push(ms); });
+  assert.equal(resultado, 'documento pronto');
+  assert.equal(leituras, 2);
+  assert.deepEqual(pausas, [100]);
+});
+
+test('a leitura do documento propaga no such frame se o contexto continuar indisponível', async () => {
+  const pausas = [];
+  await assert.rejects(repetirLeituraDoDocumento(respostaSemFrame, async ms => { pausas.push(ms); }),
+    { name: 'ErroWebDriver', statusHttp: 404, codigo: 'no such frame' });
+  assert.deepEqual(pausas, [100, 200]);
+});
+
+test('a recuperação do frame preserva outros erros e comandos', async () => {
+  const esperar = () => assert.fail('O erro deveria encerrar na primeira tentativa.');
+  for (const [codigo, rota] of [
+    ['invalid session id', '/execute/sync'], ['no such window', '/execute/sync'], ['no such frame', '/element/abc/click']
+  ]) {
+    const ler = () => lerRespostaWebDriver(new Response(JSON.stringify({ value: { error: codigo } }), { status: 404 }),
+      'POST', '/session/abc' + rota);
+    await assert.rejects(repetirLeituraDoDocumento(ler, esperar), { codigo });
+  }
+  const falha = new Error('Falha no transporte');
+  await assert.rejects(repetirLeituraDoDocumento(async () => { throw falha; }, esperar), erro => erro === falha);
 });
 
 function inspecionarBotao({ ocupado = false, coberto = false, titulo } = {}) {
@@ -99,4 +134,13 @@ test('seleciona o procedimento oferecido num rótulo numerado com dois nós de t
   assert.equal(selecionar('10101012').valor, '10101012');
   assert.equal(seletor.value, '10101012');
   assert.deepEqual(seletor.eventos, ['input', 'change']);
+});
+
+test('o preenchimento de credenciais do membro aguarda seu painel, sem usar o formulário pessoal', () => {
+  const escopo = 'dialog.tiss-drawer:modal';
+  const pessoal = { querySelectorAll: () => assert.fail('O formulário pessoal fica fora do escopo.') };
+  const script = '(function () {\n' + scriptNaPagina(preencherCampo) + '\n})("CBO", "223605", false, escopo)';
+  const document = { querySelector: seletor => seletor === escopo ? null : pessoal, ...pessoal };
+
+  assert.equal(runInNewContext(script, { document, escopo }), false);
 });

@@ -401,7 +401,10 @@ function persistenciaConfiguracao(t, model, docs = [], defaults = {}) {
     let selecao = '';
     return {
       limit(n) { limite = n; return this; },
-      select(campos) { selecao = campos; return this; },
+      select(campos) {
+        selecao = typeof campos === 'string' ? campos : Object.keys(campos).filter(campo => campos[campo]).join(' ');
+        return this;
+      },
       schemaLevelProjections() { return this; },
       read() { return this; },
       session() { return this; },
@@ -535,6 +538,13 @@ test('faturadora e unidade são paginadas por clínica e gravadas com autoria e 
   assert.equal(proximo.proximoCursor, null);
   const unidade = { codigo: 'UNI-SIM', nome: 'Nova unidade sintética', cnes: '0000001', requestId: solicitacao(11) };
   assert.equal((await gravar(app, UNIDADES, unidade)).body.data.cnes, unidade.cnes);
+
+  const dadosDoFormulario = { nome: 'Clínica Fictícia E2E', documento: { tipo: 'cnpj', numero: '00000000000000' },
+    requestId: solicitacao(12) };
+  const cadastrada = await gravar(app, FATURADORAS, dadosDoFormulario);
+  assert.equal(cadastrada.status, 201);
+  assert.equal(cadastrada.body.data.codigo, dadosDoFormulario.requestId);
+  assert.ok((await request(app, FATURADORAS)).body.data.itens.some(item => item.id === cadastrada.body.data.id));
 });
 
 test('contrato exige referências da clínica e preços vinculados a uma edição TUSS vigente', { timeout: 4000 }, async t => {
@@ -609,6 +619,22 @@ test('contrato mantém vigência declarada, correção de mesmo início, histór
 
 test('rascunho separado, correção retroativa sem movimento e bloqueio na competência consolidada', { timeout: 4000 }, async t => {
   const { contratos, faturamentos } = prepararConfiguracao(t);
+  const anotacoes = [];
+  AutorizacaoTiss.find.mock.restore();
+  const consultarAnotacoes = t.mock.method(AutorizacaoTiss.collection, 'find', async (filtro, opcoes) => {
+    assert.equal(String(filtro.clinicaId), CLINICA_A);
+    assert.equal(filtro.codigoContrato, 'SIM-C');
+    assert.equal(opcoes.session.withTransaction, sessao.withTransaction);
+    assert.deepEqual(opcoes.projection, {
+      'eventos.tipo': 1,
+      'eventos.sessaoId': 1,
+      'eventos.dataRealizacao': 1,
+      _id: 0
+    });
+    return { toArray: async () => anotacoes };
+  });
+  const sessao = { withTransaction: fn => fn(sessao), async endSession() {} };
+  mongoose.connection.startSession.mock.mockImplementation(async () => sessao);
   const app = makeApp();
   const entrada = { ...dadosContrato, nome: 'Fisioterapia ambulatorial', codigo: 'SIM-C' };
   const chave = CONTRATOS + '/SIM-C';
@@ -631,10 +657,20 @@ test('rascunho separado, correção retroativa sem movimento e bloqueio na compe
   }
   assert.equal((await request(app, chave + '?versao=2')).body.data.vigenciaEfetiva, null);
   assert.equal(contratos[1].vigencia.inicio, '2026-12-02');
+  anotacoes.push({ eventos: [
+    { tipo: 'realizacao', sessaoId: '000000000000000000000090', dataRealizacao: futura.inicio },
+    { tipo: 'faturamento', sessaoId: '000000000000000000000090' }
+  ] });
+  const manual = await gravar(app, revisoes, { ...entrada, expectedRevision: 3, vigencia: futura, requestId: solicitacao(306) });
+  assert.equal(manual.status, 409);
+  assert.equal(manual.body.code, 'TISS_VIGENCIA_FATURADA');
+  assert.equal(contratos.length, 3);
+  anotacoes.length = 0;
   faturamentos.push({ clinicaId: CLINICA_A, lotes: [{ codigoContrato: 'SIM-C', competencias: ['2026-12'] }] });
   const motivo = await gravar(app, revisoes, { ...entrada, expectedRevision: 3, vigencia: futura, requestId: solicitacao(303) });
   assert.equal(motivo.body.code, 'TISS_VIGENCIA_FATURADA');
   assert.equal(contratos.length, 3);
+  assert.equal(consultarAnotacoes.mock.callCount(), 3);
 });
 
 test('carteira e cobertura são gravadas sem contrato e só habilitam planejamento com contrato elegível', { timeout: 4000 }, async t => {

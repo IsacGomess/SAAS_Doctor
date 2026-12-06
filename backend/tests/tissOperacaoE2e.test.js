@@ -10,7 +10,8 @@ const { setTimeout: pause } = require('node:timers/promises');
 const mongoose = require('mongoose');
 const { instanciarMongo, portaLocal } = require('./fixtures/mongoDescartavel.cjs');
 const {
-  chaveElemento, rotaWebDriver, lerRespostaWebDriver, scriptNaPagina, inspecionarClique, preencherCampo, inspecionarPagina
+  chaveElemento, rotaWebDriver, lerRespostaWebDriver, repetirLeituraDoDocumento,
+  scriptNaPagina, inspecionarClique, preencherCampo, inspecionarPagina
 } = require('./fixtures/safariWebDriver.cjs');
 
 const backend = resolve(__dirname, '..');
@@ -109,6 +110,41 @@ async function prepararDados(t, pasta, dia) {
   return { xsd, codigoTuss: termo.codigo, termoTuss: termo.termo, versaoTuss: catalogo.versao };
 }
 
+async function requisicoesNaPagina(perguntas) {
+  try {
+    const csrf = perguntas.some(item => item.dados !== undefined)
+      ? (await (await fetch('/api/users/csrf-token')).json()).csrfToken : null;
+    const respostas = await Promise.all(perguntas.map(async ({ caminho, metodo = 'GET', dados }) => {
+      const resposta = await fetch(caminho, {
+        method: metodo,
+        ...(dados !== undefined && { headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify(dados) })
+      });
+      const corpo = resposta.headers.get('content-type')?.includes('application/json') ? await resposta.json() : null;
+      return { status: resposta.status, corpo };
+    }));
+    return { respostas };
+  } catch (erro) {
+    return { falha: erro.message };
+  }
+}
+
+function consultasAutenticadas(origem, navegador) {
+  async function requisicoes(perguntas) {
+    for (const { caminho } of perguntas) {
+      const url = new URL(caminho, origem);
+      assert.ok(url.origin === origem && url.pathname.startsWith('/api/'), 'Requisição fora da API descartável');
+    }
+    const { respostas, falha } = await navegador.executarRequisicoes(requisicoesNaPagina, perguntas);
+    assert.ifError(falha ? new Error(falha) : undefined);
+    return respostas;
+  }
+  async function requisitar(caminho, metodo, dados) {
+    const [resposta] = await requisicoes([{ caminho, metodo, dados }]);
+    return resposta;
+  }
+  return { requisitar, requisicoes };
+}
+
 async function safari(checar, porta, origem) {
   async function enviar(metodo, caminho, dados) {
     const resposta = await fetch(`http://127.0.0.1:${porta}${caminho}`, {
@@ -127,98 +163,80 @@ async function safari(checar, porta, origem) {
   const comando = (metodo, caminho, dados) => enviar(metodo, `/session/${sessionId}${caminho}`, dados);
   const fechar = () => comando('DELETE', '').catch(() => {});
   const js = (fn, ...args) => comando('POST', '/execute/sync', { script: scriptNaPagina(fn), args });
+  const lerPagina = (fn, ...args) => repetirLeituraDoDocumento(() => js(fn, ...args));
   let ultimaAcao;
   let ultimoClique;
-  const abrir = url => {
+  const abrir = async url => {
     const destino = new URL(url, origem);
     assert.equal(destino.origin, origem, 'Navegação fora da origem descartável');
     ultimaAcao = { tipo: 'navegar', pagina: destino.pathname };
     ultimoClique = undefined;
-    return comando('POST', '/url', { url: destino.href });
+    await comando('POST', '/url', { url: destino.href });
+    await aguardar(() => lerPagina(site => location.origin === site && document.readyState !== 'loading', origem),
+      'documento de ' + destino.pathname);
   };
-  const ver = texto => {
+  const ver = (texto, formulario = null) => {
     ultimaAcao = { tipo: 'aguardar texto', texto };
-    return aguardar(() => js(alvo => document.body.innerText.includes(alvo), texto), texto);
+    return aguardar(async () => {
+      const estado = await lerPagina((alvo, seletor) => {
+        const form = seletor ? document.querySelector(seletor) : null;
+        return {
+          erro: form?.getAttribute('aria-busy') === 'false'
+            ? form.querySelector('.tiss-acao-final [role="alert"]')?.innerText.trim() : null,
+          confirmado: !form && document.body?.innerText.includes(alvo)
+        };
+      }, texto, formulario);
+      if (estado.erro) throw new Error(`Falha aguardando "${texto}" · ${estado.erro}`);
+      return estado.confirmado;
+    }, texto);
   };
-  async function clicar(texto, escopo) {
-    ultimaAcao = { tipo: 'clique', texto, escopo };
+  async function clicar(texto, escopo, { porTeclado = false } = {}) {
+    const acao = porTeclado ? 'ativação por teclado' : 'clique';
+    ultimaAcao = { tipo: acao, texto, escopo };
     ultimoClique = { texto, escopo };
     let anterior;
     const elementoId = await aguardar(async () => {
-      const { estado, elemento } = await js(inspecionarClique, texto, escopo ?? null);
+      const { estado, elemento } = await lerPagina(inspecionarClique, texto, escopo ?? null);
       ultimoClique.estado = estado;
       const id = elemento?.[chaveElemento];
       const posicao = id && JSON.stringify([id, estado.limites, estado.ponto]);
       const estavel = posicao && posicao === anterior;
       anterior = posicao;
       return estavel ? id : false;
-    }, `clique em "${texto}" com alvo visível, estável e livre`).catch(erro => {
+    }, `${acao} em "${texto}" com alvo visível, estável e livre`).catch(erro => {
       erro.message += ` · último estado ${ultimoClique.estado?.situacao ?? 'indeterminado'}`;
       throw erro;
     });
     try {
-      await comando('POST', `/element/${elementoId}/click`, {});
+      if (porTeclado) await comando('POST', `/element/${elementoId}/value`, { text: '\uE007' });
+      else await comando('POST', `/element/${elementoId}/click`, {});
     } catch (erro) {
-      erro.message = `Clique em "${texto}" · ${erro.message}`;
+      erro.message = `${acao} em "${texto}" · ${erro.message}`;
       throw erro;
     }
   }
-  function mudar(rotulo, valor, porTexto = false) {
-    ultimaAcao = { tipo: 'preencher', rotulo };
-    return aguardar(() => js(preencherCampo, rotulo, valor, porTexto), rotulo).then(item => item.valor);
-  }
-  async function requisicoes(perguntas) {
-    for (const { caminho } of perguntas) {
-      const url = new URL(caminho, origem);
-      assert.ok(url.origin === origem && url.pathname.startsWith('/api/'), 'Requisição fora da API descartável');
-    }
-    const executar = async (perguntas, concluir) => {
-      try {
-        const csrf = perguntas.some(item => item.dados !== undefined)
-          ? (await (await fetch('/api/users/csrf-token')).json()).csrfToken : null;
-        const respostas = await Promise.all(perguntas.map(async ({ caminho, metodo = 'GET', dados }) => {
-          const resposta = await fetch(caminho, {
-            method: metodo,
-            ...(dados !== undefined && { headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify(dados) })
-          });
-          return { status: resposta.status, corpo: await resposta.json() };
-        }));
-        concluir({ respostas });
-      } catch (erro) {
-        concluir({ falha: erro.message });
-      }
-    };
-    const { respostas, falha } = await comando('POST', '/execute/async', {
-      script: `void (${executar})(...arguments)`, args: [perguntas]
-    });
-    assert.ifError(falha ? new Error(falha) : undefined);
-    return respostas;
-  }
-  async function requisitar(caminho, metodo, dados) {
-    const [resposta] = await requisicoes([{ caminho, metodo, dados }]);
-    return resposta;
+  function mudar(rotulo, valor, porTexto = false, escopo = null) {
+    ultimaAcao = { tipo: 'preencher', rotulo, escopo };
+    return aguardar(() => js(preencherCampo, rotulo, valor, porTexto, escopo), rotulo).then(item => item.valor);
   }
   async function entrar(email) {
     await abrir('/login');
     await comando('DELETE', '/cookie');
     await abrir('/login');
-    await aguardar(() => js(() => {
-      if (!document.querySelector('input[type=email]')) return false;
+    ultimaAcao = { tipo: 'aguardar formulário', pagina: '/login' };
+    await aguardar(() => lerPagina(site => location.origin === site && location.pathname === '/login' &&
+      document.readyState !== 'loading' && Boolean(document.querySelector('form input[type=email]')), origem), 'formulário de login');
+    await js(() => {
       localStorage.clear();
       window.alert = mensagem => { window.__ultimoAviso = mensagem; };
-      return true;
-    }), 'formulário de login');
+    });
     await mudar('E-mail Profissional', email);
     await mudar('Sua senha secreta', senha);
     await js(() => document.querySelector('form').requestSubmit());
-    await aguardar(() => js(() => location.pathname === '/dashboard'), 'login autenticado');
+    ultimaAcao = { tipo: 'aguardar autenticação', pagina: '/dashboard' };
+    await aguardar(() => lerPagina(site => location.origin === site && location.pathname === '/dashboard' &&
+      document.readyState !== 'loading', origem), 'login autenticado');
   }
-  const diagnostico = () => ({ ultimaAcao, ultimoClique });
-  return { comando, js, abrir, ver, clicar, mudar, entrar, requisitar, requisicoes, fechar, diagnostico };
-}
-
-async function assinar(navegador) {
-  const { js, comando, clicar } = navegador;
   async function desenhar() {
     const coordenadas = await aguardar(() => js(() => {
       const canvas = document.querySelector('.clinical-signature-canvas');
@@ -234,6 +252,45 @@ async function assinar(navegador) {
       actions: [move(0, 0), { type: 'pointerDown', button: 0 }, move(22, 24), move(45, 0), { type: 'pointerUp', button: 0 }]
     }] });
   }
+
+  async function baixarXml(rotulo) {
+    await js(() => {
+      const original = URL.createObjectURL.bind(URL);
+      URL.createObjectURL = blob => {
+        if (blob instanceof Blob) blob.arrayBuffer().then(bytes => {
+          window.__xmlE2E = btoa(new Uint8Array(bytes).reduce((saida, byte) => saida + String.fromCharCode(byte), ''));
+        });
+        return original(blob);
+      };
+    });
+    await clicar(rotulo);
+    const base64 = await aguardar(() => lerPagina(() => window.__xmlE2E), 'XML baixado pelo navegador');
+    return Buffer.from(base64, 'base64');
+  }
+
+  async function clicarConfiguracoesNoIframe() {
+    const iframe = await lerPagina(() => document.querySelector('iframe[title="Viewport de teste do Dashboard"]'));
+    await comando('POST', '/frame', { id: iframe });
+    try {
+      await clicar('Configurações', '#tiss-aba-configuracoes');
+    } finally {
+      await comando('POST', '/frame', { id: null });
+    }
+  }
+
+  return {
+    js, lerPagina, abrir, ver, clicar, mudar, entrar, fechar, desenhar, baixarXml, clicarConfiguracoesNoIframe,
+    viewport: (width, height) => comando('POST', '/window/rect', { width, height }),
+    captura: async () => Buffer.from(await comando('GET', '/screenshot'), 'base64'),
+    executarRequisicoes: (executar, perguntas) => comando('POST', '/execute/async', {
+      script: `const concluir = arguments[arguments.length - 1]; void (${executar})(arguments[0]).then(concluir)`,
+      args: [perguntas]
+    }),
+    diagnostico: () => ({ ultimaAcao, ultimoClique })
+  };
+}
+
+async function assinar({ js, clicar, desenhar }) {
   await js(() => { window.print = () => {}; });
   await clicar('Enviar Doc. Assinado');
   await desenhar();
@@ -242,7 +299,7 @@ async function assinar(navegador) {
   await clicar('Confirmar assinaturas');
 }
 
-async function iniciarAmbiente(t) {
+async function iniciarAmbiente(t, executor) {
   const uri = await instanciarMongo(t, { replicaSet: true });
   assert.ok(uri.startsWith('mongodb://127.0.0.1:'));
   const pasta = await mkdtemp(join(tmpdir(), 'med1-tiss-ui-'));
@@ -251,10 +308,9 @@ async function iniciarAmbiente(t) {
     'Informe os dois ZIPs oficiais e o CSV CADOP local.');
   const dia = hoje();
   const ontem = diaAnterior(dia);
-  const { xsd, codigoTuss, versaoTuss } = await prepararDados(t, pasta, ontem);
+  const dados = await prepararDados(t, pasta, ontem);
   const portaBackend = await portaLocal();
   const portaFrontend = await portaLocal();
-  const portaSafari = await portaLocal();
   const origem = `http://127.0.0.1:${portaFrontend}`;
   const api = `http://127.0.0.1:${portaBackend}`;
   const chave = () => randomBytes(32).toString('base64');
@@ -263,7 +319,7 @@ async function iniciarAmbiente(t) {
     env: { PATH: process.env.PATH, NODE_ENV: 'test', TZ: 'America/Recife', HOST: '127.0.0.1',
       PORT: String(portaBackend), MONGO_URI: uri, FRONTEND_URL: origem,
       JWT_SECRET: chave(), JWT_REFRESH_SECRET: chave(), CSRF_SECRET: chave(), RESEND_API_KEY: 'med1-fixture-only',
-      STRIPE_SECRET_KEY: 'sk_test_fixture', TISS_ENABLED: 'true', TISS_XSD_DIR: xsd,
+      STRIPE_SECRET_KEY: 'sk_test_fixture', TISS_ENABLED: 'true', TISS_XSD_DIR: dados.xsd,
       TISS_AUTORIZACAO_KEY: chave(), TISS_ARQUIVO_KEY: chave() }
   });
   await aguardar(async () => {
@@ -272,19 +328,34 @@ async function iniciarAmbiente(t) {
   }, 'backend real');
   process.env.VITE_API_URL = origem;
   const { createServer } = await import(pathToFileURL(join(frontend, 'node_modules/vite/dist/node/index.js')));
+  const respostasRevisao = [];
   const vite = await createServer({ root: frontend, envDir: false, server: {
-    host: '127.0.0.1', port: portaFrontend, strictPort: true, proxy: { '/api': api }
+    host: '127.0.0.1', port: portaFrontend, strictPort: true, proxy: { '/api': {
+      target: api,
+      configure(proxy) {
+        proxy.on('proxyRes', (resposta, requisicao) => {
+          if (requisicao.method === 'POST' && /^\/api\/tiss\/contratos\/[^/?]+\/revisoes(?:\?|$)/.test(requisicao.url)) {
+            respostasRevisao.push({ statusHttp: resposta.statusCode });
+          }
+        });
+      }
+    } }
   } });
   t.after(() => vite.close());
   await vite.listen();
-  let fecharSafari;
-  const conferirSafari = iniciar(t, '/usr/bin/safaridriver', ['--port', String(portaSafari)], undefined, () => fecharSafari?.());
-  const navegador = await safari(conferirSafari, portaSafari, origem);
-  fecharSafari = navegador.fechar;
-  return { navegador, dia, ontem, xsd, codigoTuss, versaoTuss };
+  let navegador;
+  if (executor === 'safari') {
+    const portaSafari = await portaLocal();
+    const conferirSafari = iniciar(t, '/usr/bin/safaridriver', ['--port', String(portaSafari)], undefined, () => navegador?.fechar());
+    navegador = await safari(conferirSafari, portaSafari, origem);
+  } else {
+    const { iniciarChromium } = require('./fixtures/playwrightTiss.cjs');
+    navegador = await iniciarChromium(t, origem, senha);
+  }
+  return { navegador: { ...navegador, ...consultasAutenticadas(origem, navegador) }, executor, respostasRevisao, dia, ontem, ...dados };
 }
 
-async function capturarFalha(t, navegador, erro) {
+async function capturarFalha(t, { navegador, respostasRevisao, executor } = {}, erro) {
   const base = join(backend, '.cache', 'tiss-e2e');
   await mkdir(base, { recursive: true, mode: 0o700 });
   const pasta = await mkdtemp(join(base, 'falha-'));
@@ -295,12 +366,11 @@ async function capturarFalha(t, navegador, erro) {
       statusHttp: erro.statusHttp, rota: erro.rota, metodo: erro.metodo,
       mensagemRemota: erro.mensagemRemota, pilha: erro.stack, pilhaRemota: erro.pilhaRemota
     },
-    ultimaAcao, ultimoClique, falhasDeCaptura: {}
+    executor, ultimaAcao, ultimoClique, respostasRevisao, falhasDeCaptura: {}
   };
   if (navegador) {
     try {
-      const png = await navegador.comando('GET', '/screenshot');
-      await writeFile(join(pasta, 'screenshot.png'), Buffer.from(png, 'base64'), { mode: 0o600 });
+      await writeFile(join(pasta, 'screenshot.png'), await navegador.captura(), { mode: 0o600 });
     } catch (falha) {
       captura.falhasDeCaptura.screenshot = falha.message;
     }
@@ -311,27 +381,51 @@ async function capturarFalha(t, navegador, erro) {
     } catch (falha) {
       captura.falhasDeCaptura.dom = falha.message;
     }
+    try {
+      await navegador.trace?.(join(pasta, 'trace.zip'));
+    } catch (falha) {
+      captura.falhasDeCaptura.trace = falha.message;
+    }
   } else {
-    captura.falhasDeCaptura.navegador = 'A sessão do Safari não chegou a ser iniciada.';
+    captura.falhasDeCaptura.navegador = 'O navegador não chegou a ser iniciado.';
   }
   await writeFile(join(pasta, 'contexto.json'), JSON.stringify(captura, null, 2), { mode: 0o600 });
   t.diagnostic(`Evidências da falha E2E em ${pasta}`);
 }
 
-async function executarJornada(t, { navegador, dia, ontem, xsd, codigoTuss, termoTuss, versaoTuss }) {
-  const { js, abrir, ver, clicar, mudar, entrar, comando, requisitar, requisicoes } = navegador;
-  await comando('POST', '/window/rect', { width: 1440, height: 900 });
-  const evidencias = join(backend, '../docs/tiss/evidencias/operacao-refinada');
+async function executarJornada(t, { navegador, executor, respostasRevisao, dia, ontem, xsd, codigoTuss, termoTuss, versaoTuss }) {
+  const { js, lerPagina, abrir, ver, clicar, mudar, entrar, requisitar, requisicoes } = navegador;
+  await navegador.viewport(1440, 900);
+  const evidencias = join(backend, '.cache', 'tiss-e2e', executor);
   await mkdir(evidencias, { recursive: true });
   async function captura(nome) {
-    const png = await comando('GET', '/screenshot');
-    await writeFile(join(evidencias, nome + '.png'), Buffer.from(png, 'base64'));
+    await writeFile(join(evidencias, nome + '.png'), await navegador.captura());
   }
 
   async function consultar(caminho) {
     const { status, corpo } = await requisitar(caminho);
     assert.equal(status, 200, caminho);
     return corpo.data ?? corpo;
+  }
+
+  async function fecharConferencia() {
+    await clicar('Fechar conferência', undefined, { porTeclado: true });
+    await aguardar(() => lerPagina(() => !document.querySelector('dialog.tiss-drawer:modal')),
+      'fechamento do painel de conferência');
+  }
+
+  async function publicarRevisao({ mensagem = 'Revisão publicada.', status = 201 } = {}) {
+    const respostasAnteriores = respostasRevisao.length;
+    await clicar('Publicar revisão', 'form.tiss-editar-contrato', {
+      resposta: { metodo: 'POST', caminho: /^\/api\/tiss\/contratos\/[^/]+\/revisoes$/, status }
+    });
+    try {
+      await ver(mensagem, status === 201 ? 'form.tiss-editar-contrato' : undefined);
+    } finally {
+      const ultimas = respostasRevisao.slice(respostasAnteriores).map(resposta => resposta.statusHttp);
+      t.diagnostic(`Publicar revisão · HTTP ${ultimas.join(', ') || 'sem resposta observada'}`);
+    }
+    assert.deepEqual(respostasRevisao.slice(respostasAnteriores), [{ statusHttp: status }]);
   }
 
   await entrar(contas.admin);
@@ -344,13 +438,15 @@ async function executarJornada(t, { navegador, dia, ontem, xsd, codigoTuss, term
   assert.deepEqual((await consultar('/api/convenios/list')).convenios, []);
   assert.deepEqual((await consultar('/api/tiss/convenios/vinculos')).itens, []);
   await clicar('Nova faturadora');
-  await clicar('Salvar faturadora');
+  await clicar('Salvar faturadora', 'form.tiss-editar-contrato', { porTeclado: true });
   await ver('Cadastro registrado.');
+  assert.ok((await consultar('/api/tiss/entidades-faturadoras')).itens.some(item => item.nome === 'Clínica Fictícia E2E'));
   await clicar('Unidades executantes');
   await clicar('Nova unidade');
   await mudar('CNES', '0000001');
-  await clicar('Salvar unidade');
+  await clicar('Salvar unidade', 'form.tiss-editar-contrato', { porTeclado: true });
   await ver('Cadastro registrado.');
+  assert.ok((await consultar('/api/tiss/unidades-executantes')).itens.some(item => item.cnes === '0000001'));
   t.diagnostic('1/12 · Unidade executante e faturadora cadastradas pela interface.');
 
   await clicar('Convênios');
@@ -393,6 +489,7 @@ async function executarJornada(t, { navegador, dia, ontem, xsd, codigoTuss, term
   assert.equal((await requisitar(contratoUrl + '?data=' + dia)).status, 404);
   await clicar('Abrir contrato');
   await clicar('Editar rascunho');
+  assert.ok(typeof termoTuss === 'string' && termoTuss.trim(), 'Nome do procedimento ausente na fixture TUSS.');
   await mudar('Buscar procedimento TUSS', termoTuss);
   await clicar('Selecionar procedimento ' + codigoTuss);
   await clicar('Adicionar tarifa');
@@ -404,18 +501,19 @@ async function executarJornada(t, { navegador, dia, ontem, xsd, codigoTuss, term
   await clicar('Selecionar procedimento ' + codigoTuss);
   await clicar('Adicionar tarifa');
   await ver('O procedimento já tem uma tarifa.');
-  await clicar('Publicar revisão');
-  await ver('Revisão publicada.');
-  assert.equal((await consultar(contratoUrl)).tarifas[0].codigoTuss, codigoTuss);
+  await publicarRevisao();
+  const publicada = await consultar(contratoUrl);
+  assert.equal(publicada.versao, 2);
+  assert.equal(publicada.catalogoTussVersao, versaoTuss);
+  assert.deepEqual(publicada.tarifas.map(tarifa => [tarifa.codigoTuss, tarifa.valorCentavos]), [[codigoTuss, 12_550]]);
   await clicar('Criar revisão');
   await mudar('Início da vigência', ontem);
-  await clicar('Publicar revisão');
-  await ver('Revisão publicada.');
+  await publicarRevisao();
   assert.equal((await consultar(contratoUrl + '?data=' + ontem)).versao, 3);
   assert.equal((await consultar(contratoUrl + '?versao=2')).vigenciaDeclarada.inicio, dia);
   assert.equal((await consultar(contratoUrl + '?versao=2')).vigenciaEfetiva, null);
   await captura('contrato-desktop');
-  await clicar('Fechar conferência');
+  await fecharConferencia();
   t.diagnostic('3–4/12 · Rascunho, tarifa por nome e código, publicação e correção de vigência verificados.');
 
   await mudar('Nome Completo', profissional);
@@ -425,18 +523,26 @@ async function executarJornada(t, { navegador, dia, ontem, xsd, codigoTuss, term
   await mudar('Número de Registro Profissional', '123456');
   await clicar('Adicionar Membro');
   await ver('Membro adicionado com sucesso!');
-  await clicar(`Credenciais TISS de ${profissional}`);
-  await mudar('Conselho profissional', 'CREFITO');
-  await mudar('UF do conselho', 'PE');
-  await mudar('CBO', '223605');
-  await clicar('Configurar horários de trabalho');
-  if (await js(() => !document.querySelector('[aria-label="Dia da semana 1"]'))) await clicar('Adicionar faixa');
+  const painelCredenciais = 'dialog.tiss-drawer:modal';
+  await clicar(`Credenciais TISS de ${profissional}`, undefined, { porTeclado: true });
+  await aguardar(() => lerPagina((escopo, nome) => {
+    const topo = document.querySelector(escopo)?.querySelector('.tiss-drawer-topo');
+    return topo?.querySelector('h2')?.textContent === 'Credenciais e horários de trabalho' &&
+      topo.querySelector('small')?.textContent === nome;
+  }, painelCredenciais, profissional), 'abertura das credenciais de ' + profissional);
+  const mudarCredencial = (rotulo, valor) => mudar(rotulo, valor, false, painelCredenciais);
+  await mudarCredencial('Conselho profissional', 'CREFITO');
+  await mudarCredencial('UF do conselho', 'PE');
+  await mudarCredencial('CBO', '223605');
+  await clicar('Configurar horários de trabalho', painelCredenciais);
+  if (!await lerPagina(escopo => Boolean(document.querySelector(`${escopo} [aria-label="Dia da semana 1"]`)),
+    painelCredenciais)) await clicar('Adicionar faixa', painelCredenciais);
   const diaDaSemana = String(new Date(`${dia}T12:00:00Z`).getUTCDay());
-  await mudar('Dia da semana 1', diaDaSemana);
-  await mudar('Início da faixa 1', '08:00');
-  await mudar('Fim da faixa 1', '12:00');
-  await clicar('Salvar credenciais');
-  await ver('salvas.');
+  await mudarCredencial('Dia da semana 1', diaDaSemana);
+  await mudarCredencial('Início da faixa 1', '08:00');
+  await mudarCredencial('Fim da faixa 1', '12:00');
+  await clicar('Salvar credenciais', painelCredenciais);
+  await ver('Credenciais salvas. Horários atualizados.', painelCredenciais);
   const equipe = await consultar('/api/appointments/profissionais');
   const profissionalId = equipe.profissionais.find(item => item.name === profissional)?._id;
   assert.ok(profissionalId);
@@ -490,7 +596,7 @@ async function executarJornada(t, { navegador, dia, ontem, xsd, codigoTuss, term
   await ver('Fora da vigência');
   t.diagnostic('7/12 · Autorização válida e vencida cadastradas pela interface.');
   await captura('paciente-desktop');
-  await clicar('Fechar conferência');
+  await fecharConferencia();
 
   await clicar('+ Novo Paciente');
   await mudar('Nome Completo', particular);
@@ -513,7 +619,7 @@ async function executarJornada(t, { navegador, dia, ontem, xsd, codigoTuss, term
   assert.equal(await js(() => [...document.querySelectorAll('option')]
     .some(el => el.textContent.includes('GEAPEXPIRADA'))), false, 'Guia vencida visível na Agenda');
   await clicar('Confirmar Agendamento');
-  const prontuario = await aguardar(() => js(() => document.querySelector('a[href*="history?agendamento="]')?.href), 'agendamento persistido');
+  const prontuario = await aguardar(() => lerPagina(() => document.querySelector('a[href*="history?agendamento="]')?.href), 'agendamento persistido');
   const agendamentoId = new URL(prontuario).searchParams.get('agendamento');
   const urlAgenda = `/api/appointments/list?date=${dia}`;
   assert.ok((await consultar(urlAgenda)).appointments.some(item => item._id === agendamentoId && item.convenio.autorizacaoId === autorizacaoId));
@@ -644,7 +750,9 @@ async function executarJornada(t, { navegador, dia, ontem, xsd, codigoTuss, term
   assert.equal(previa.status, 200);
   assert.ok(previa.corpo.data.valida);
   assert.ok(previa.corpo.data.previewToken);
-  await clicar('Confirmar fechamento');
+  await clicar('Confirmar fechamento', 'dialog.tiss-drawer:modal', {
+    resposta: { metodo: 'POST', caminho: /^\/api\/tiss\/lotes$/, status: 201 }
+  });
   await ver('Lotes arquivados');
   const repeticao = await requisitar('/api/tiss/lotes', 'POST', {
     selecao, previewToken: previa.corpo.data.previewToken, requestId: randomUUID()
@@ -662,18 +770,7 @@ async function executarJornada(t, { navegador, dia, ontem, xsd, codigoTuss, term
 
   await clicar('Ver histórico');
   await ver(`Lote ${lote.numero}`);
-  await js(() => {
-    const original = URL.createObjectURL.bind(URL);
-    URL.createObjectURL = blob => {
-      if (blob instanceof Blob) blob.arrayBuffer().then(bytes => {
-        window.__xmlE2E = btoa(new Uint8Array(bytes).reduce((saida, byte) => saida + String.fromCharCode(byte), ''));
-      });
-      return original(blob);
-    };
-  });
-  await clicar('Baixar XML');
-  const base64 = await aguardar(() => js(() => window.__xmlE2E), 'XML baixado pelo navegador');
-  const bytesXml = Buffer.from(base64, 'base64');
+  const bytesXml = await navegador.baixarXml(`Baixar XML do lote ${lote.numero}`);
   const xml = bytesXml.toString('latin1');
   assert.match(xml, /guiaSP-SADT/);
   assert.match(xml, /000012345/);
@@ -690,8 +787,7 @@ async function executarJornada(t, { navegador, dia, ontem, xsd, codigoTuss, term
   await clicar('Abrir contrato');
   await clicar('Criar revisão');
   await mudar('Código do prestador na operadora', '010102');
-  await clicar('Publicar revisão');
-  await ver('Esta vigência alcança faturamentos já registrados.');
+  await publicarRevisao({ mensagem: 'Esta vigência alcança faturamentos já registrados.', status: 409 });
   assert.ok(await js(() => {
     const form = document.querySelector('form.tiss-editar-contrato');
     return form?.querySelector('.tiss-acao-final [role="alert"]') &&
@@ -702,36 +798,50 @@ async function executarJornada(t, { navegador, dia, ontem, xsd, codigoTuss, term
   assert.equal((await consultar('/api/tiss/lotes')).itens[0].lotes[0].arquivoSha256, lote.arquivoSha256);
   await captura('revisao-bloqueada');
 
-  for (const [largura, altura] of [[1440, 900], [768, 1024], [390, 844]]) {
-    await abrir('/dashboard/faturamento-tiss');
-    await ver('A faturar');
-    await js((w, h) => {
-      const frame = document.createElement('iframe');
-      frame.title = 'Viewport de teste do Dashboard';
-      frame.src = '/dashboard/faturamento-tiss';
-      Object.assign(frame.style, { display: 'block', width: w + 'px', height: h + 'px', border: '0' });
-      document.body.style.margin = '0';
-      document.body.replaceChildren(frame);
-    }, largura, altura);
-    const medidas = await aguardar(() => js(() => {
-      const iframe = document.querySelector('iframe');
-      const raiz = iframe?.contentDocument?.querySelector('.tiss-app');
+  const medirEmIframe = executor === 'safari';
+  async function medirFila(largura, altura) {
+    const medidas = await aguardar(() => lerPagina(iframe => {
+      const view = iframe ? document.querySelector('iframe')?.contentWindow : window;
+      const raiz = view?.document.querySelector('.tiss-app');
       if (!raiz?.textContent.includes('A faturar')) return null;
-      const view = iframe.contentWindow;
       return { largura: view.innerWidth, altura: view.innerHeight, conteudo: raiz.scrollWidth, painel: raiz.clientWidth };
-    }), `layout ${largura}x${altura}`);
+    }, medirEmIframe), `layout ${largura}x${altura}`);
     assert.deepEqual([medidas.largura, medidas.altura], [largura, altura]);
     assert.ok(medidas.conteudo <= medidas.painel + 1, 'Overflow horizontal no painel TISS');
-    await captura(`tiss-${largura}x${altura}`);
-    await js(() => document.querySelector('iframe').contentDocument.querySelector('#tiss-aba-configuracoes').click());
-    const cabem = await aguardar(() => js(() => {
-      const doc = document.querySelector('iframe')?.contentDocument;
+  }
+
+  async function medirConfiguracoes(largura, altura) {
+    const cabem = await aguardar(() => lerPagina(iframe => {
+      const doc = iframe ? document.querySelector('iframe')?.contentDocument : document;
       const trilha = doc?.querySelector('.tiss-trilha-config');
       if (trilha?.querySelectorAll('button').length !== 3) return null;
       return { largura: trilha.clientWidth, conteudo: trilha.scrollWidth };
-    }), `configuracoes ${largura}x${altura}`);
+    }, medirEmIframe), `configuracoes ${largura}x${altura}`);
     assert.ok(cabem.conteudo <= cabem.largura + 1, 'Overflow horizontal nos grupos de configuração');
-    await captura(`configuracoes-${largura}x${altura}`);
+  }
+
+  if (medirEmIframe) {
+    for (const [largura, altura] of [[1440, 900], [768, 1024], [390, 844]]) {
+      await abrir('/dashboard/faturamento-tiss');
+      await ver('A faturar');
+      await js((w, h) => {
+        const frame = document.createElement('iframe');
+        frame.title = 'Viewport de teste do Dashboard';
+        frame.src = '/dashboard/faturamento-tiss';
+        Object.assign(frame.style, { display: 'block', width: w + 'px', height: h + 'px', border: '0' });
+        document.body.style.margin = '0';
+        document.body.replaceChildren(frame);
+      }, largura, altura);
+      await medirFila(largura, altura);
+      await captura(`tiss-${largura}x${altura}`);
+      await navegador.clicarConfiguracoesNoIframe();
+      await medirConfiguracoes(largura, altura);
+      await captura(`configuracoes-${largura}x${altura}`);
+    }
+  } else {
+    const { medirViewportsChromium } = require('./fixtures/playwrightTiss.cjs');
+    await fecharConferencia();
+    await medirViewportsChromium({ navegador, clicar, captura, medirFila, medirConfiguracoes });
   }
 
   await entrar(contas.outraClinica);
@@ -755,16 +865,20 @@ async function executarJornada(t, { navegador, dia, ontem, xsd, codigoTuss, term
   t.diagnostic('Segurança · A segunda clínica tem as mesmas permissões e permanece isolada nos cadastros, agenda e XML.');
 }
 
-test('MED1 completo em Safari e MongoDB replica set, do cadastro ao XML SP/SADT', {
-  skip: process.env.TISS_UI_E2E !== '1' ? 'Opt-in com TISS_UI_E2E=1 e Safari WebDriver.' : false,
+const executor = process.env.TISS_UI_E2E_BROWSER ?? 'chromium';
+const executarE2e = process.env.TISS_UI_E2E === '1';
+
+test(`MED1 completo em ${executor} e MongoDB replica set, do cadastro ao XML SP/SADT`, {
+  skip: !executarE2e && 'Opt-in com TISS_UI_E2E=1 (Chromium) ou TISS_UI_E2E_BROWSER=safari para Safari.',
   timeout: 300_000
 }, async t => {
+  assert.ok(['chromium', 'safari'].includes(executor), 'Informe chromium ou safari em TISS_UI_E2E_BROWSER.');
   let ambiente;
   try {
-    ambiente = await iniciarAmbiente(t);
+    ambiente = await iniciarAmbiente(t, executor);
     await executarJornada(t, ambiente);
   } catch (erro) {
-    await capturarFalha(t, ambiente?.navegador, erro).catch(falha => {
+    await capturarFalha(t, ambiente ?? { executor }, erro).catch(falha => {
       t.diagnostic(`Não foi possível gravar as evidências da falha E2E. ${falha.message}`);
     });
     throw erro;

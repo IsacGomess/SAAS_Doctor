@@ -1,3 +1,5 @@
+const { setTimeout: pausar } = require('node:timers/promises');
+
 const chaveElemento = 'element-6066-11e4-a52e-4f735466cecf';
 
 function rotaWebDriver(caminho) {
@@ -26,6 +28,18 @@ async function lerRespostaWebDriver(resposta, metodo, caminho) {
     pilhaRemota: typeof valor?.stacktrace === 'string' ? valor.stacktrace.slice(0, 4_000) : undefined
   });
   throw erro;
+}
+
+async function repetirLeituraDoDocumento(ler, esperar = pausar) {
+  for (let tentativa = 0; ; tentativa++) {
+    try {
+      return await ler();
+    } catch (erro) {
+      if (tentativa === 2 || erro.name !== 'ErroWebDriver' || erro.codigo !== 'no such frame' ||
+          erro.statusHttp !== 404 || erro.rota !== '/session/:sessao/execute/sync') throw erro;
+      await esperar(100 * (tentativa + 1));
+    }
+  }
 }
 
 // Executada dentro do navegador. A referência retornada só pode ser usada no clique nativo.
@@ -94,8 +108,9 @@ function scriptNaPagina(funcao) {
   return `${textoDoRotulo.toString()}\nreturn (${funcao})(...arguments)`;
 }
 
-function preencherCampo(alvo, valor, porTexto) {
-  const area = document.querySelector('dialog:modal') ?? document;
+function preencherCampo(alvo, valor, porTexto, escopo) {
+  const area = escopo ? document.querySelector(escopo) : (document.querySelector('dialog:modal') ?? document);
+  if (!area) return false;
   const rotulo = [...area.querySelectorAll('label')].find(el =>
     textoDoRotulo(el) === alvo && el.getClientRects().length);
   const campo = (rotulo?.control ?? rotulo?.parentElement?.querySelector('input, select, textarea')) ??
@@ -157,5 +172,6 @@ function inspecionarPagina(indiceFormulario) {
 }
 
 module.exports = {
-  chaveElemento, rotaWebDriver, lerRespostaWebDriver, scriptNaPagina, inspecionarClique, preencherCampo, inspecionarPagina
+  chaveElemento, rotaWebDriver, lerRespostaWebDriver, repetirLeituraDoDocumento,
+  scriptNaPagina, inspecionarClique, preencherCampo, inspecionarPagina
 };

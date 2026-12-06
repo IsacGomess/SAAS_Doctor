@@ -298,7 +298,8 @@ async function protegerVigenciaContrato({ clinicaId, codigo, versao, vigencia, r
   const anotacoes = arquivo ? [] : await ler(AutorizacaoTiss.find({
     clinicaId, codigoContrato: codigo, 'eventos.tipo': 'faturamento',
     'eventos.dataRealizacao': { $gte: inicio }
-  }).select('eventos.tipo eventos.sessaoId eventos.dataRealizacao -_id').schemaLevelProjections(false));
+  }).select({ 'eventos.tipo': 1, 'eventos.sessaoId': 1, 'eventos.dataRealizacao': 1, _id: 0 })
+    .schemaLevelProjections(false));
   const manual = anotacoes.some(({ eventos }) => {
     const faturadas = new Set(eventos.filter(evento => evento.tipo === 'faturamento').map(evento => String(evento.sessaoId)));
     return eventos.some(evento => evento.tipo === 'realizacao' && evento.dataRealizacao >= inicio && faturadas.has(String(evento.sessaoId)));
