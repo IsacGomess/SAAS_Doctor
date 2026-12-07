@@ -11,6 +11,7 @@ const mongoose = require('mongoose');
 const createTissRoutes = require('../src/modules/tiss/tiss.routes.js');
 const { encaminharExecucaoPlanejada } = require('../src/modules/tiss/tiss.encaminhamento.js');
 const { AutorizacaoTiss } = require('../src/modules/tiss/tiss.autorizacao.model.js');
+const { SolicitanteExternoTiss } = require('../src/modules/tiss/tiss.solicitantes.js');
 const { GuardaEmissaoTiss, EmissaoTiss } = require('../src/modules/tiss/tiss.emissao.model.js');
 const { resolverCoberturaVigente } = require('../src/modules/tiss/tiss.config.service.js');
 const {
@@ -854,7 +855,8 @@ test('visão de faturamento pagina sessões pendentes e preserva as permissões 
 function prepararAutorizacoes(t) {
   t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-27T15:00:00.000Z') });
   const config = prepararConfiguracao(t, { capacidades: ['tiss.read', 'tiss.auth.manage'] });
-  config.contratos.push({ ...dadosContrato, clinicaId: CLINICA_A, codigo: 'SIM-C', versao: 1 });
+  config.contratos.push({ ...dadosContrato, clinicaId: CLINICA_A, codigo: 'SIM-C', versao: 1,
+    tarifas: [...dadosContrato.tarifas, { ...dadosContrato.tarifas[0], codigoTuss: OUTRO_TUSS }] });
   config.coberturas.push({
     clinicaId: CLINICA_A, pacienteId: PACIENTE, codigo: 'COB-SIM', codigoContrato: 'SIM-C', versao: 1,
     vigencia: { inicio: '2026-11-01', fim: null }, validadeCarteira: '2026-12-10'
@@ -912,6 +914,53 @@ test('autorização valida escopo, catálogo e credenciamento e deduplica a guia
   assert.equal((await request(app, AUTORIZACOES + '/' + criada.body.data.id)).status, 404);
   assert.equal((await gravar(app, AUTORIZACOES + '/' + criada.body.data.id + '/sessoes', sessaoRealizada)).status, 404);
   assert.deepEqual((await request(app, AUTORIZACOES + '?pacienteId=' + PACIENTE)).body.data.itens, []);
+});
+
+test('solicitantes externos são reutilizados por conselho, UF e registro somente na mesma clínica', async t => {
+  const { docs } = prepararAutorizacoes(t);
+  const externos = persistenciaConfiguracao(t, SolicitanteExternoTiss, [], { revisao: 0 });
+  const app = makeApp();
+  const url = AUTORIZACOES + '/solicitantes-externos';
+  const dados = { nome: 'Solicitante externo sintético', conselho: 'CRM', uf: 'PE', registro: '00123', cbo: '225125' };
+  assert.equal((await gravar(app, url, { dados, requestId: solicitacao(61) }, { ...session({ csrf: false }), origin: ORIGIN })).status, 403);
+  assert.equal((await gravar(app, url, { dados: { ...dados, cbo: '999999' }, requestId: solicitacao(61) })).status, 400);
+  const [resposta, repetida] = await Promise.all([61, 62].map(n => gravar(app, url, { dados, requestId: solicitacao(n) })));
+  assert.deepEqual([resposta.status, repetida.status].sort(), [200, 201]);
+  assert.equal(repetida.body.data.id, resposta.body.data.id);
+  assert.equal(externos.length, 1);
+  const externo = { ...autorizacao, solicitanteId: undefined, solicitanteExternoId: resposta.body.data.id };
+  assert.equal((await gravar(app, AUTORIZACOES, { ...externo, motivoCboDesconhecido: 'Tentativa indevida' })).body.code,
+    'TISS_CBO_EXCECAO_INCOMPATIVEL');
+  const vinculada = await gravar(app, AUTORIZACOES, externo);
+  assert.equal(vinculada.status, 201);
+  assert.equal(vinculada.body.data.solicitanteId, null);
+  assert.equal(vinculada.body.data.solicitanteNome, dados.nome);
+  assert.equal(docs[0].solicitante.registro, '00123');
+
+  const parcial = await gravar(app, url, { dados: { nome: 'Outro solicitante sintético' }, requestId: solicitacao(63) });
+  assert.equal(parcial.status, 201);
+  assert.equal((await gravar(app, AUTORIZACOES, { ...externo, solicitanteExternoId: parcial.body.data.id,
+    numeroGuia: 'EXTERNA-2', requestId: solicitacao(64) })).status, 201);
+  assert.deepEqual(docs[1].solicitante, { nome: 'Outro solicitante sintético' });
+
+  User.findById.mock.mockImplementation(() => ({
+    select: async () => ({ _id: ATOR, clinicaId: CLINICA_B, isActive: true, tokenVersion: 1, role: 'administrador' })
+  }));
+  assert.deepEqual((await request(app, url)).body.data.itens, []);
+  assert.equal((await gravar(app, AUTORIZACOES, { ...externo, requestId: solicitacao(65) })).status, 404);
+  const outraClinica = await gravar(app, url, { dados, requestId: solicitacao(61) });
+  assert.equal(outraClinica.status, 201);
+  assert.notEqual(outraClinica.body.data.id, resposta.body.data.id);
+});
+
+test('busca TUSS 24 encontra ocupação por código e nome sem oferecer o CBO excepcional', async t => {
+  prepararAutorizacoes(t);
+  const app = makeApp();
+  const url = AUTORIZACOES + '/cbo?data=2026-12-01&q=';
+  const buscar = async q => (await request(app, url + encodeURIComponent(q))).body.data;
+  assert.deepEqual((await buscar('225125')).itens, [{ codigo: '225125', nome: 'Médico clínico' }]);
+  assert.ok((await buscar('medico clinico')).itens.some(item => item.codigo === '225125'));
+  assert.deepEqual((await buscar('999999')).itens, []);
 });
 
 test('senha da autorização é cifrada, autenticada pelo escopo e excluída das respostas', { timeout: 4000 }, async t => {

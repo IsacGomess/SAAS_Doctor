@@ -91,3 +91,7 @@ export async function erroDownload(erro) {
     return 'Não foi possível baixar o arquivo. Tente novamente.';
   }
 }
+
+export const consultarSolicitantesExternos = (q, signal) => consultarCadastro('/autorizacoes/solicitantes-externos', undefined, signal, { q: q || undefined });
+export const completarSolicitanteExterno = (id, entrada) => dados(api.patch(base + '/autorizacoes/solicitantes-externos/' + id, entrada));
+export const pesquisarCbos = (q, data, signal) => listar('/autorizacoes/cbo', { q, data }, signal);

@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { credencialSolicitante } = require('./tiss.solicitantes.js');
 const { codigoTuss22, dataCalendario, versaoTuss } = require('./tiss.models.js');
 
 const { Schema } = mongoose;
@@ -70,7 +71,13 @@ const vigencia = new Schema({
 const schema = new Schema({
   clinicaId: objetoId('Clinica'),
   pacienteId: objetoId('Patient'),
-  solicitanteId: objetoId('User'),
+  solicitanteId: { ...objetoId('User'), required() { return !this.solicitanteExternoId; } },
+  solicitanteExternoId: { ...objetoId('SolicitanteExternoTiss'), required: false, immutable: true },
+  solicitante: { type: credencialSolicitante, immutable: true },
+  motivoCboDesconhecido: { type: String, maxlength: 240, immutable: true },
+  contratadoSolicitante: { type: new Schema({
+    proprio: Boolean, codigo: String, codigoNaoInformado: Boolean, nome: String
+  }, subdoc), immutable: true },
   operadoraId: objetoId('OperadoraTiss'),
   codigoPrestador: { type: String, required: true, maxlength: 14 },
   codigoCobertura: codigo,

@@ -69,6 +69,7 @@ const contratoRevisao = z.strictObject({ ...contratoCampos, expectedRevision: ve
 const coberturaCampos = {
   convenioId: id.optional(),
   codigoContrato: codigo.optional(),
+  plano: z.string().trim().min(1).max(100).nullable().optional(),
   carteira: z.string().trim().min(1).max(20),
   validadeCarteira: dia.nullable().optional(),
   ativo: z.boolean().default(true),

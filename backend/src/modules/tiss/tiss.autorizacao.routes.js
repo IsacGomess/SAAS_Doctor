@@ -7,6 +7,9 @@ const { id, codigo, requestId, dia, pagina, validar, leitura, escrita } = requir
 const { listarAutorizacoes, listarFilaFaturamento, consultarAutorizacao, criarAutorizacao, registrarSessao,
   registrarSessaoAssistencial } = require('./tiss.autorizacao.service.js');
 
+const { dadosExternos, referenciaContratado, texto, pesquisarCbos, listarExternos, criarExterno, completarExterno } =
+  require('./tiss.solicitantes.js');
+
 const textoValido = value => value.isWellFormed() && !/[\x00-\x1f\x7f]/.test(value);
 const identificador = max => z.string().trim().min(1).max(max).refine(textoValido);
 const tuss = z.string().regex(codigoTuss22);
@@ -14,7 +17,10 @@ const vigencia = z.strictObject({ inicio: dia, fim: dia.nullable().default(null)
   .refine(value => !value.fim || value.fim >= value.inicio);
 const novaAutorizacao = z.strictObject({
   pacienteId: id,
-  solicitanteId: id,
+  solicitanteId: id.optional(),
+  solicitanteExternoId: id.optional(),
+  motivoCboDesconhecido: texto(240).optional(),
+  contratadoSolicitante: referenciaContratado.optional(),
   codigoCobertura: codigo,
   codigoContrato: codigo,
   numeroGuia: identificador(20),
@@ -25,7 +31,8 @@ const novaAutorizacao = z.strictObject({
     .min(1).max(MAX_SESSOES_AUTORIZADAS).refine(procedimentosValidos)
     .transform(itens => [...itens].sort((a, b) => a.codigoTuss.localeCompare(b.codigoTuss))),
   requestId
-});
+}).refine(dados => Boolean(dados.solicitanteId) !== Boolean(dados.solicitanteExternoId) &&
+  (dados.solicitanteExternoId || (!dados.motivoCboDesconhecido && !dados.contratadoSolicitante)));
 const referencia = identificador(100);
 const realizacao = z.strictObject({ codigoTuss: tuss, dataRealizacao: dia, referencia, requestId });
 const realizacaoAssistencial = z.strictObject({ evolucaoId: id, itemId: id, requestId });
@@ -49,6 +56,20 @@ function criarRotasAutorizacao(exigirAutorizacoes, exigirEmissao) {
     leitura(res, dados);
   });
   routes.use(exigirAutorizacoes);
+  routes.get('/solicitantes-externos', async (req, res) => {
+    leitura(res, await listarExternos(req.tiss.clinicaId, validar(pagina.extend({ q: texto(70).optional() }), req.query)));
+  });
+  routes.get('/cbo', (req, res) => {
+    const { q, data } = validar(z.strictObject({ q: texto(70), data: dia }), req.query);
+    leitura(res, pesquisarCbos(q, data));
+  });
+  routes.post('/solicitantes-externos', proteger, async (req, res) => {
+    escrita(res, await criarExterno(req.tiss, validar(z.strictObject({ requestId, dados: dadosExternos }), req.body)));
+  });
+  routes.patch('/solicitantes-externos/:id', proteger, async (req, res) => {
+    const entrada = validar(z.strictObject({ revisao: z.number().int().nonnegative(), dados: dadosExternos.partial() }), req.body);
+    leitura(res, await completarExterno(req.tiss, validar(id, req.params.id), entrada));
+  });
   routes.post('/', proteger, async (req, res) => {
     escrita(res, await criarAutorizacao(req.tiss, validar(novaAutorizacao, req.body)));
   });

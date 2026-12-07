@@ -148,6 +148,7 @@ function dadosCobertura(doc) {
     convenioId: doc.convenioId ? String(doc.convenioId) : null, codigoContrato: doc.codigoContrato ?? null,
     ativo: doc.ativo !== false, vigenciaDeclarada: vigenciaDTO(doc.vigencia),
     validadeCarteira: doc.validadeCarteira ?? null,
+    ...(doc.plano && { plano: doc.plano }),
     ...(doc.carteira?.length > 4 && { finalCarteira: doc.carteira.slice(-4) })
   };
 }
@@ -422,9 +423,9 @@ function validarCarteiraNaData(cobertura, data) {
   }
 }
 
-async function resolverCoberturaVigente(clinicaId, pacienteId, codigo, data, codigoEsperado) {
+async function resolverCoberturaVigente(clinicaId, pacienteId, codigo, data, codigoEsperado, seletor) {
   await exigirPaciente(clinicaId, pacienteId);
-  const cobertura = await revisaoNaData(CoberturaPacienteTiss, { clinicaId, pacienteId, codigo }, data);
+  const cobertura = await revisaoNaData(CoberturaPacienteTiss, { clinicaId, pacienteId, codigo }, data, { select: seletor });
   if (!cobertura) throw new ErroTiss(404, 'TISS_COBERTURA_NAO_VIGENTE', 'Cobertura indisponível na data solicitada.');
   validarCarteiraNaData(cobertura, data);
   if (codigoEsperado && cobertura.codigoContrato && cobertura.codigoContrato !== codigoEsperado) {
@@ -502,7 +503,7 @@ async function salvarCobertura(contexto, entrada) {
     if (dados.ativo && validadeCarteira && validadeCarteira < dados.vigencia.inicio) {
       throw new ErroTiss(422, 'TISS_CARTEIRA_EXPIRADA', 'A carteira deve estar válida no início da cobertura.');
     }
-    return { ...dados, convenioId, codigoContrato, carteira: dados.carteira ?? anterior?.carteira, validadeCarteira, versao };
+    return { ...dados, plano: dados.plano === undefined ? anterior?.plano : dados.plano, convenioId, codigoContrato, carteira: dados.carteira ?? anterior?.carteira, validadeCarteira, versao };
   });
   return { criado, dados: dadosCobertura(doc) };
 }

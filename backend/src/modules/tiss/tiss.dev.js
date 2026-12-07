@@ -6,6 +6,7 @@ const {
   CAPACIDADES_TISS, ConcessaoTiss, OperadoraTiss, ConvenioOperadora, EntidadeFaturadoraTiss, UnidadeExecutanteTiss,
   ContratoTissVersao, CoberturaPacienteTiss, CatalogoTussTiss, TermoTussTiss
 } = require('./tiss.models.js');
+const { SolicitanteExternoTiss } = require('./tiss.solicitantes.js');
 const { AutorizacaoTiss } = require('./tiss.autorizacao.model.js');
 const { EmissaoTiss, GuardaEmissaoTiss, SequenciaEmissaoTiss } = require('./tiss.emissao.model.js');
 const { ExecucaoAssistencial } = require('../patients/execucao.model.js');
@@ -22,7 +23,7 @@ const bancosSistema = new Set(['admin', 'config', 'local']);
 const hostsLocais = new Set(['localhost', '127.0.0.1', '::1']);
 const modelos = [
   ConcessaoTiss, OperadoraTiss, ConvenioOperadora, EntidadeFaturadoraTiss, UnidadeExecutanteTiss,
-  ContratoTissVersao, CoberturaPacienteTiss, CatalogoTussTiss, TermoTussTiss, AutorizacaoTiss,
+  ContratoTissVersao, CoberturaPacienteTiss, CatalogoTussTiss, TermoTussTiss, AutorizacaoTiss, SolicitanteExternoTiss,
   EmissaoTiss, GuardaEmissaoTiss, SequenciaEmissaoTiss, ExecucaoAssistencial
 ];
 const maioria = { writeConcern: { w: 'majority' } };

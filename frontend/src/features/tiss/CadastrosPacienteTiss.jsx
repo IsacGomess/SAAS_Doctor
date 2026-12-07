@@ -8,6 +8,7 @@ import { codigoErro, dataBR, erroTiss } from './selecaoTiss';
 import { useConsultaTiss } from './useConsultaTiss';
 import { useErrosFormulario } from './useErrosFormulario';
 import { ErroAcao, ErroCampo } from './ErrosFormulario';
+import { SolicitanteExternoTiss } from './SolicitanteExternoTiss';
 import './FaturamentoTiss.css';
 
 function CarteiraBeneficiario({ pacienteId, cobertura }) {
@@ -51,7 +52,7 @@ function CoberturaForm({ pacienteId, cobertura, convenios, contratoAtual, salvar
     const entrada = {
       ...(convenioId && { convenioId }),
       ...(codigoContrato && { codigoContrato }),
-      ativo, vigencia: { inicio, fim }, validadeCarteira: validade,
+      ativo, vigencia: { inicio, fim }, validadeCarteira: validade, plano: String(campos.get('plano')).trim() || null,
       ...(carteira && { carteira }),
       ...(cobertura && { expectedRevision: cobertura.versao })
     };
@@ -90,6 +91,7 @@ function CoberturaForm({ pacienteId, cobertura, convenios, contratoAtual, salvar
         autoComplete="off" placeholder={cobertura ? 'Em branco mantém a carteira atual' : undefined} {...validacao.campo('carteira')} />
         <ErroCampo validacao={validacao} campo="carteira" />
       </label>
+      <label className="tiss-campo">Plano (opcional)<input name="plano" maxLength={100} defaultValue={cobertura?.plano ?? ''} /></label>
       <label className="tiss-campo">Validade da carteira<input name="validade" type="date" defaultValue={cobertura?.validadeCarteira ?? ''}
         {...validacao.campo('validade')} /><ErroCampo validacao={validacao} campo="validade" /></label>
       <label className="tiss-campo">Início da cobertura<input name="inicio" type="date" required value={inicio}
@@ -118,18 +120,34 @@ function CoberturaForm({ pacienteId, cobertura, convenios, contratoAtual, salvar
 function AutorizacaoForm({ pacienteId, salvar, cancelar }) {
   const [inicio, setInicio] = useState(diaTiss);
   const [codigo, setCodigo] = useState('');
+  const [tipoSolicitante, setTipoSolicitante] = useState('interno');
+  const [externo, setExterno] = useState(null);
+  const [contratadoProprio, setContratadoProprio] = useState(false);
+  const [codigoNaoInformado, setCodigoNaoInformado] = useState(false);
   const [quantidadeLinhas, setQuantidadeLinhas] = useState(1);
   const carregar = useCallback(signal => consultarPlanejamento(pacienteId, inicio, signal), [pacienteId, inicio]);
   const plano = useConsultaTiss(carregar, Boolean(inicio));
-  const equipe = useConsultaTiss(profissionaisDaAgenda);
+  const equipe = useConsultaTiss(profissionaisDaAgenda, tipoSolicitante === 'interno');
   const cobertura = plano.dados?.coberturas.find(item => item.codigo === codigo);
   const equipeSolicitante = equipe.dados?.filter(item => item.role !== 'administrador') ?? [];
   const { gravar, ocupado, erro } = useGravacaoTiss();
   const validacao = useErrosFormulario();
+  function selecionarExterno(profissional) {
+    if (profissional?.id !== externo?.id) {
+      setContratadoProprio(false);
+      setCodigoNaoInformado(false);
+    }
+    setExterno(profissional);
+    validacao.limparCampo('solicitante');
+  }
   async function enviar(evento) {
     evento.preventDefault();
     if (!cobertura) return;
     const campos = new FormData(evento.currentTarget);
+    if (tipoSolicitante === 'externo' && !externo) {
+      validacao.definirCampos({ solicitante: 'Selecione ou salve o cadastro do solicitante externo.' });
+      return;
+    }
     const codigos = campos.getAll('tuss');
     if (new Set(codigos).size !== codigos.length) {
       validacao.definirCampos({ 'procedimento-0': 'Adicione cada procedimento apenas uma vez.' });
@@ -139,7 +157,16 @@ function AutorizacaoForm({ pacienteId, salvar, cancelar }) {
     const senha = String(campos.get('senha')).trim();
     const entrada = {
       pacienteId, codigoCobertura: cobertura.codigo, codigoContrato: cobertura.codigoContrato,
-      solicitanteId: campos.get('solicitante'), numeroGuia: campos.get('guia'), dataAutorizacao: campos.get('data'),
+      ...(tipoSolicitante === 'interno' ? { solicitanteId: campos.get('solicitante') } : {
+        solicitanteExternoId: externo.id,
+        ...(campos.get('motivoCbo')?.trim() && { motivoCboDesconhecido: campos.get('motivoCbo').trim() }),
+        contratadoSolicitante: contratadoProprio ? { proprio: true } : {
+          ...(campos.get('codigoContratado')?.trim() && { codigo: campos.get('codigoContratado').trim() }),
+          ...(codigoNaoInformado && { codigoNaoInformado: true }),
+          ...(campos.get('nomeContratado')?.trim() && { nome: campos.get('nomeContratado').trim() })
+        }
+      }),
+      numeroGuia: campos.get('guia'), dataAutorizacao: campos.get('data'),
       vigencia: { inicio, fim: campos.get('fim') || null },
       ...(senha && { senha }),
       procedimentos: codigos.map((codigoTuss, index) =>
@@ -149,7 +176,7 @@ function AutorizacaoForm({ pacienteId, salvar, cancelar }) {
       try { return await criarCadastro('/autorizacoes', dados); }
       catch (falha) {
         const campo = { TISS_GUIA_DUPLICADA: 'guia', TISS_DATA_FUTURA: 'data',
-          TISS_SOLICITANTE_NAO_ENCONTRADO: 'solicitante', TISS_AUTORIZACAO_PROCEDIMENTO_INVALIDO: 'procedimento-0' }[codigoErro(falha)];
+          TISS_SOLICITANTE_NAO_ENCONTRADO: 'solicitante', TISS_CBO_EXCECAO_INCOMPATIVEL: 'motivoCbo', TISS_AUTORIZACAO_PROCEDIMENTO_INVALIDO: 'procedimento-0' }[codigoErro(falha)];
         if (campo) validacao.definirCampos({ [campo]: erroTiss(falha, 'Confira este campo.') });
         throw falha;
       }
@@ -166,12 +193,32 @@ function AutorizacaoForm({ pacienteId, salvar, cancelar }) {
       <label className="tiss-campo">Cobertura<select value={codigo} onChange={evento => setCodigo(evento.target.value)} required
         {...validacao.campo('cobertura')}>
         <option value="">{plano.carregando ? 'Carregando…' : 'Selecione'}</option>
-        {plano.dados?.coberturas.map(item => <option key={item.codigo} value={item.codigo}>{item.operadora}{item.nomeContrato ? ' — ' + item.nomeContrato : ''}</option>)}
+        {plano.dados?.coberturas.map(item => <option key={item.codigo} value={item.codigo}>{[item.convenioNome || item.operadora, item.plano, item.nomeContrato, item.finalCarteira && '•••• ' + item.finalCarteira].filter(Boolean).join(' — ')}</option>)}
       </select><ErroCampo validacao={validacao} campo="cobertura" /></label>
-      <label className="tiss-campo">Profissional solicitante<select name="solicitante" required {...validacao.campo('solicitante')}>
+      <label className="tiss-campo">Tipo de solicitante<select value={tipoSolicitante}
+        onChange={evento => { setTipoSolicitante(evento.target.value); validacao.limparCampo('solicitante'); }}>
+        <option value="interno">Interno da clínica</option><option value="externo">Externo</option>
+      </select></label>
+      {tipoSolicitante === 'interno' ? <label className="tiss-campo">Profissional solicitante<select name="solicitante" required {...validacao.campo('solicitante')}>
         <option value="">{equipe.carregando ? 'Carregando…' : 'Selecione'}</option>
         {equipeSolicitante.map(item => <option key={item._id} value={item._id}>{item.name}</option>)}
-      </select><ErroCampo validacao={validacao} campo="solicitante" /></label>
+      </select><ErroCampo validacao={validacao} campo="solicitante" /></label> : <>
+        <SolicitanteExternoTiss data={inicio} selecionado={externo} selecionar={selecionarExterno} validacao={validacao} />
+        {externo && <div className="tiss-grade-form tiss-campo-largo" key={externo.id}>
+          <label className="tiss-check-linha"><input type="checkbox" checked={contratadoProprio}
+            onChange={evento => setContratadoProprio(evento.target.checked)} /> Contratado solicitante é o mesmo prestador do contrato</label>
+          {!contratadoProprio && <>
+            <label className="tiss-campo">Nome do contratado solicitante<input name="nomeContratado" maxLength={70} /></label>
+            {!codigoNaoInformado && <label className="tiss-campo">Código do contratado solicitante na operadora
+              <input name="codigoContratado" maxLength={14} /></label>}
+            <label className="tiss-check-linha"><input type="checkbox" checked={codigoNaoInformado}
+              onChange={evento => setCodigoNaoInformado(evento.target.checked)} /> Código do contratado não informado pelo solicitante</label>
+          </>}
+          {!externo.cbo && <label className="tiss-campo">Justificativa se não foi possível obter o CBO do solicitante
+            <input name="motivoCbo" maxLength={240} {...validacao.campo('motivoCbo')} />
+            <ErroCampo validacao={validacao} campo="motivoCbo" /></label>}
+        </div>}
+      </>}
       <label className="tiss-campo">Número da guia da operadora<input name="guia" maxLength={20} required {...validacao.campo('guia')} />
         <ErroCampo validacao={validacao} campo="guia" /></label>
       <label className="tiss-campo">Data da autorização<input name="data" type="date" required max={diaTiss()} defaultValue={diaTiss()}
@@ -242,7 +289,7 @@ export function CadastrosPacienteTiss({ paciente, capacidades, fechar }) {
         {coberturas.dados?.length === 0 && <p>Nenhuma cobertura TISS cadastrada.</p>}
         <ul className="tiss-lista-registros">{ultimaCobertura.map(item => <li key={item.id}>
           <div><strong>{[nomeDoConvenio.get(item.convenioId) || nomeDaOperadora.get(contratosPublicados.get(item.codigoContrato)?.operadoraId),
-            contratosPublicados.get(item.codigoContrato)?.nome].filter(Boolean).join(' — ') || 'Cobertura cadastrada'}</strong>
+            item.plano, contratosPublicados.get(item.codigoContrato)?.nome].filter(Boolean).join(' — ') || 'Cobertura cadastrada'}</strong>
             <small>{item.versao ? 'Revisão ' + item.versao : 'Cadastro legado'} · {item.ativo ? 'Ativa' : 'Inativa'} · {dataBR(item.vigenciaDeclarada.inicio)}</small>
             {!item.codigoContrato && <small>Contrato será conferido na data do atendimento.</small>}
             {carteiraVisivel === item.id ? <CarteiraBeneficiario pacienteId={paciente._id} cobertura={item} />
@@ -272,7 +319,7 @@ export function CadastrosPacienteTiss({ paciente, capacidades, fechar }) {
         {autorizacoes.erro && <Aviso tom="erro">{erroTiss(autorizacoes.erro, 'Não foi possível consultar as autorizações.')}</Aviso>}
         {autorizacoes.dados?.length === 0 && <p>Nenhuma autorização cadastrada.</p>}
         <ul className="tiss-lista-registros">{autorizacoes.dados?.map(item => <li key={item.id}>
-          <div><strong>Guia {item.numeroGuia}</strong><small>{item.codigoCobertura} · {item.contagem.disponiveis} sessões disponíveis · {item.vigenteNaData ? 'Vigente' : 'Fora da vigência'}</small></div>
+          <div><strong>Guia {item.numeroGuia}</strong><small>{item.solicitanteNome ? item.solicitanteNome + ' · ' : ''}{item.contagem.disponiveis} sessões disponíveis · {item.vigenteNaData ? 'Vigente' : 'Fora da vigência'}</small></div>
         </li>)}</ul>
         {edicao?.tipo === 'autorizacao' && <AutorizacaoForm pacienteId={paciente._id} cancelar={() => setEdicao(null)}
           salvar={() => concluir(autorizacoes, 'Autorização registrada.')} />}

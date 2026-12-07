@@ -3,7 +3,8 @@ const User = require('../users/user.model.js');
 const { conselhos, ufs, numeroRegistroParaTiss } = require('../users/user.credenciais.js');
 const { ErroExecucao, obterExecucaoConvenio } = require('../patients/execucao.service.js');
 const { AutorizacaoTiss } = require('./tiss.autorizacao.model.js');
-const { estadoDasSessoes, lerSenhaAutorizacao } = require('./tiss.autorizacao.service.js');
+const { SolicitanteExternoTiss, conselhosExternos, ufsExternas, cboVigente } = require('./tiss.solicitantes.js');
+const { estadoDasSessoes, lerSenhaAutorizacao, credenciaisDoMembro } = require('./tiss.autorizacao.service.js');
 const {
   CoberturaPacienteTiss, ContratoTissVersao, OperadoraTiss, EntidadeFaturadoraTiss, UnidadeExecutanteTiss,
   CatalogoTussTiss, TermoTussTiss
@@ -46,10 +47,10 @@ function cacheDeLeituras(sessaoMongo) {
   return { guardar, um, vigente };
 }
 
-function credencial(profissional, cbo) {
+function credencial(profissional, cbo, externo = false) {
   if (!profissional) return null;
-  const conselho = conselhos[profissional.conselhoProfissional?.toUpperCase().trim()];
-  const uf = ufs[profissional.conselhoUf?.toUpperCase().trim()];
+  const conselho = (externo ? conselhosExternos : conselhos)[profissional.conselhoProfissional?.toUpperCase().trim()];
+  const uf = (externo ? ufsExternas : ufs)[profissional.conselhoUf?.toUpperCase().trim()];
   const nome = profissional.name;
   const numeroConselho = numeroRegistroParaTiss(profissional);
   return conselho && uf && nome?.trim() && nome.length <= 70 && numeroConselho && cbo
@@ -155,7 +156,7 @@ async function prepararItem({ doc, sessao, dados, complemento, clinicaId, dia, l
   }
   const equipe = [];
   for (const item of complemento?.equipe ?? []) {
-    if (cbos && !cbos.has(item.cbo)) return pendencia('TISS_CBO_INCOMPATIVEL', 'equipe');
+    if (item.cbo === '999999' || (cbos && !cbos.has(item.cbo))) return pendencia('TISS_CBO_INCOMPATIVEL', 'equipe');
     const profissional = await ler.um(User, { _id: item.profissionalId, clinicaId }, camposProfissional);
     const dadosEquipe = credencial(profissional, item.cbo);
     if (!dadosEquipe) return pendencia('TISS_CREDENCIAL_NECESSARIA', 'equipe');
@@ -188,12 +189,48 @@ async function prepararItem({ doc, sessao, dados, complemento, clinicaId, dia, l
 async function prepararAutorizacao({ doc, entrada, estado, emitidas, sessoesIds, clinicaId, dia, ler, sessaoMongo, pendencia }) {
   const dados = { ...entrada.dados };
   const paciente = await ler.um(Patient, { _id: doc.pacienteId, clinicaId }, 'name');
-  const profissional = await ler.um(User, { _id: doc.solicitanteId, clinicaId }, camposProfissional);
-  if (!dados.cboSolicitante && /^\d{6}$/.test(profissional?.cboTiss ?? '')) dados.cboSolicitante = profissional.cboTiss;
+  const externo = Boolean(doc.solicitanteExternoId);
+  const fonte = externo
+    ? (await ler.um(SolicitanteExternoTiss, { _id: doc.solicitanteExternoId, clinicaId }, 'dados'))?.dados
+    : doc.solicitanteId && credenciaisDoMembro(await ler.um(User, { _id: doc.solicitanteId, clinicaId }, camposProfissional));
+  const cadastro = { ...fonte, ...doc.solicitante };
+  const contratado = externo && doc.contratadoSolicitante;
+  if (externo) {
+    if (contratado?.proprio) {
+      dados.solicitanteDoContrato = true;
+      delete dados.codigoPrestadorSolicitante;
+      delete dados.nomeContratadoSolicitante;
+    } else {
+      if (contratado?.codigo || contratado?.nome || contratado?.codigoNaoInformado) dados.solicitanteDoContrato = false;
+      dados.codigoPrestadorSolicitante = contratado?.codigo ??
+        (contratado?.codigoNaoInformado ? '99999999999999' : dados.codigoPrestadorSolicitante);
+      dados.nomeContratadoSolicitante = contratado?.nome ?? dados.nomeContratadoSolicitante;
+    }
+    if (dados.codigoPrestadorSolicitante === '99999999999999' && !contratado?.codigoNaoInformado) {
+      pendencia('TISS_CAMPO_INCOMPATIVEL', 'codigoPrestadorSolicitante');
+    }
+    dados.cboSolicitante = cadastro.cbo ?? (doc.motivoCboDesconhecido ? '999999' : undefined);
+    for (const [campo, valido] of [
+      ['nomeSolicitante', cadastro.nome], ['conselhoSolicitante', Object.hasOwn(conselhosExternos, cadastro.conselho) && (cadastro.conselho !== 'OUTROS' || cadastro.nomeConselhoOutro)],
+      ['registroSolicitante', cadastro.registro], ['ufSolicitante', Object.hasOwn(ufsExternas, cadastro.uf)]
+    ]) {
+      if (!valido) pendencia('TISS_SOLICITANTE_EXTERNO_INCOMPLETO', campo);
+    }
+  } else {
+    dados.cboSolicitante = doc.solicitante?.cbo ?? dados.cboSolicitante ?? cadastro.cbo;
+  }
+  if (dados.cboSolicitante === '999999' && !(externo && !cadastro.cbo && doc.motivoCboDesconhecido)) {
+    pendencia('TISS_CBO_INCOMPATIVEL', 'cboSolicitante');
+  }
+  if (externo && dados.cboSolicitante && dados.dataSolicitacao && !cboVigente(dados.cboSolicitante, dados.dataSolicitacao)) {
+    pendencia('TISS_CBO_INCOMPATIVEL', 'cboSolicitante');
+  }
   validarComplementos(dados, pendencia);
-  const solicitante = credencial(profissional, dados.cboSolicitante);
+  const solicitante = credencial({
+    name: cadastro.nome, conselhoProfissional: cadastro.conselho, registroProf: cadastro.registro, conselhoUf: cadastro.uf
+  }, dados.cboSolicitante, externo);
   if (!paciente) pendencia('TISS_PACIENTE_NAO_ENCONTRADO', 'paciente');
-  if (!solicitante) pendencia('TISS_CREDENCIAL_NECESSARIA', 'solicitante');
+  if (!solicitante && !externo) pendencia('TISS_CREDENCIAL_NECESSARIA', 'solicitante');
   if (!sessoesIds.length) pendencia('TISS_SEM_SESSOES', 'sessoesIds');
   const selecionadas = new Set(sessoesIds);
   const complementos = new Map((entrada.linhas ?? []).map(item => [item.sessaoId, item]));
@@ -226,7 +263,8 @@ async function prepararAutorizacao({ doc, entrada, estado, emitidas, sessoesIds,
         pacienteNome: paciente.name, coberturaVersao: cobertura.versao, carteira: cobertura.carteira,
         codigoPrestador: perfil.codigoPrestador, cnes: perfil.cnes, contexto: dados,
         solicitante: {
-          ...solicitante, codigoPrestador: dados.solicitanteDoContrato ? perfil.codigoPrestador : dados.codigoPrestadorSolicitante,
+          ...solicitante, ...(externo && { tipo: 'externo', nomeConselhoOutro: cadastro.nomeConselhoOutro, motivoCboDesconhecido: solicitante.cbo === '999999' ? doc.motivoCboDesconhecido : undefined }),
+          codigoPrestador: dados.solicitanteDoContrato ? perfil.codigoPrestador : dados.codigoPrestadorSolicitante,
           nomeContratado: dados.solicitanteDoContrato ? perfil.entidadeNome : dados.nomeContratadoSolicitante
         },
         ...(doc.dispensada ? {} : { autorizacao: { numeroGuia: doc.numeroGuia, data: doc.dataAutorizacao } }),

@@ -4,9 +4,11 @@ const Patient = require('../patients/patient.model.js');
 const User = require('../users/user.model.js');
 const Appointment = require('../appointments/appointment.model.js');
 const { diaDaAgenda } = require('../appointments/appointment.horarios.js');
+const { buscarSolicitanteExterno } = require('./tiss.solicitantes.js');
+const { numeroRegistroParaTiss } = require('../users/user.credenciais.js');
 const { AutorizacaoTiss } = require('./tiss.autorizacao.model.js');
 const { OperadoraTiss } = require('./tiss.models.js');
-const { consultarCodigosTuss, resolverCoberturaVigente, consultarTarifa } = require('./tiss.config.service.js');
+const { consultarCodigosTuss, resolverCoberturaVigente, consultarTarifa, tarifaValida } = require('./tiss.config.service.js');
 const { consultarExecucao, identificarOrigensAtivas, revalidarAssinatura } = require('./tiss.assistencial.service.js');
 const { ErroTiss, verificarIndicesUnicos } = require('./tiss.service.js');
 const { gravarComGuarda } = require('./tiss.emissao.guarda.js');
@@ -17,7 +19,7 @@ const hoje = () => calendario.format(new Date());
 const diaMs = 24 * 60 * 60 * 1000;
 const camposInternos = '+auditoria +eventos +emissoes';
 const camposLista = [
-  'pacienteId solicitanteId operadoraId numeroGuia codigoCobertura coberturaVersao codigoContrato contratoVersao',
+  'pacienteId solicitanteId solicitanteExternoId solicitante operadoraId numeroGuia codigoCobertura coberturaVersao codigoContrato contratoVersao',
   'catalogoTussVersao dataAutorizacao vigencia procedimentos auditoria.atorId auditoria.registradoEm',
   'eventos.tipo eventos.sessaoId eventos.codigoTuss emissoes.sessaoId'
 ].join(' ');
@@ -107,7 +109,9 @@ function dadosAutorizacao(doc) {
   const { _id, pacienteId, solicitanteId, operadoraId, numeroGuia, codigoCobertura, coberturaVersao,
     codigoContrato, contratoVersao, catalogoTussVersao, dataAutorizacao, vigencia, procedimentos, auditoria } = doc;
   return {
-    id: String(_id), pacienteId: String(pacienteId), solicitanteId: String(solicitanteId), operadoraId: String(operadoraId),
+    id: String(_id), pacienteId: String(pacienteId), solicitanteId: solicitanteId ? String(solicitanteId) : null,
+    ...(doc.solicitanteExternoId && { solicitanteExternoId: String(doc.solicitanteExternoId) }),
+    ...(doc.solicitante?.nome && { solicitanteNome: doc.solicitante.nome }), operadoraId: String(operadoraId),
     ...(doc.dispensada ? { dispensada: true } : { numeroGuia, dataAutorizacao }),
     codigoCobertura, coberturaVersao, codigoContrato, contratoVersao, catalogoTussVersao,
     vigencia: { inicio: vigencia.inicio, fim: vigencia.fim ?? null },
@@ -189,7 +193,7 @@ async function listarFilaFaturamento(clinicaId, { pacienteId, cursor, limite }) 
   const docs = await AutorizacaoTiss.find({
     clinicaId, 'eventos.tipo': 'realizacao', ...(pacienteId ? { pacienteId } : {}), ...(cursor ? { _id: { $lt: cursor } } : {})
   }).sort({ _id: -1 }).limit(limite + 1).select([
-    'pacienteId solicitanteId operadoraId numeroGuia codigoContrato procedimentos dispensada',
+    'pacienteId solicitanteId solicitanteExternoId solicitante operadoraId numeroGuia codigoContrato procedimentos dispensada',
     'eventos.tipo eventos.sessaoId eventos.codigoTuss eventos.dataRealizacao eventos.origemAssistencial',
     'emissoes.sessaoId'
   ].join(' ')).schemaLevelProjections(false).read('primary').lean();
@@ -217,7 +221,7 @@ async function listarFilaFaturamento(clinicaId, { pacienteId, cursor, limite }) 
   if (!grupos.length) return { itens: [], proximoCursor };
 
   const pacientesIds = [...new Set(grupos.map(({ doc }) => String(doc.pacienteId)))];
-  const profissionaisIds = [...new Set([...grupos.map(({ doc }) => String(doc.solicitanteId)), ...origens.map(doc => doc.executanteId)])];
+  const profissionaisIds = [...new Set([...grupos.flatMap(({ doc }) => doc.solicitanteId ? [String(doc.solicitanteId)] : []), ...origens.map(doc => doc.executanteId)])];
   const operadorasIds = [...new Set(grupos.map(({ doc }) => String(doc.operadoraId)))];
   const [pacientes, profissionais, operadoras, ativas] = await Promise.all([
     Patient.find({ clinicaId, _id: { $in: pacientesIds } }).select('name').read('primary').lean(),
@@ -231,11 +235,11 @@ async function listarFilaFaturamento(clinicaId, { pacienteId, cursor, limite }) 
   const porOperadora = nomes(operadoras, 'nome');
   const itens = grupos.map(({ doc, sessoes, eventosRealizacao }) => {
     const pacienteId = String(doc.pacienteId);
-    const solicitanteId = String(doc.solicitanteId);
+    const solicitanteId = doc.solicitanteId ? String(doc.solicitanteId) : null;
     const operadoraId = String(doc.operadoraId);
     const pacienteNome = porPaciente.get(pacienteId) ?? null;
     return {
-      id: String(doc._id), pacienteId, pacienteNome, solicitanteId, solicitanteNome: porProfissional.get(solicitanteId) ?? null,
+      id: String(doc._id), pacienteId, pacienteNome, solicitanteId, solicitanteNome: doc.solicitante?.nome ?? porProfissional.get(solicitanteId) ?? null,
       operadoraId, operadoraNome: porOperadora.get(operadoraId) ?? null, codigoContrato: doc.codigoContrato,
       ...(doc.dispensada ? { dispensada: true } : { numeroGuia: doc.numeroGuia }),
       sessoes: sessoes.map(sessao => {
@@ -283,8 +287,17 @@ async function exigirCodigos(versao, inicio, codigos) {
 
 async function exigirSolicitante(clinicaId, solicitanteId) {
   const solicitante = await User.findOne({ _id: solicitanteId, clinicaId, isActive: true, role: { $in: papeisProfissionais } })
-    .select('_id').read('primary').lean();
+    .select('name conselhoProfissional conselhoUf registroProf numeroRegistroProfissional cboTiss').read('primary').lean();
   if (!solicitante) throw new ErroTiss(404, 'TISS_SOLICITANTE_NAO_ENCONTRADO', 'Profissional solicitante indisponível.');
+  return solicitante;
+}
+
+function credenciaisDoMembro(membro) {
+  if (!membro) return {};
+  return Object.fromEntries(Object.entries({
+    nome: membro.name, conselho: membro.conselhoProfissional, registro: numeroRegistroParaTiss(membro),
+    uf: membro.conselhoUf, cbo: membro.cboTiss
+  }).filter(([, valor]) => valor));
 }
 
 async function criarAutorizacao(contexto, entrada) {
@@ -304,20 +317,29 @@ async function criarAutorizacao(contexto, entrada) {
     throw new ErroTiss(422, 'TISS_DATA_FUTURA', 'A autorização informada ainda não ocorreu.');
   }
   const { pacienteId, codigoCobertura, codigoContrato, solicitanteId, vigencia } = dados;
-  const [{ cobertura, contrato }] = await Promise.all([
+  const [{ cobertura, contrato }, pessoa] = await Promise.all([
     resolverCoberturaVigente(clinicaId, pacienteId, codigoCobertura, vigencia.inicio),
-    exigirSolicitante(clinicaId, solicitanteId)
+    dados.solicitanteExternoId ? buscarSolicitanteExterno(clinicaId, dados.solicitanteExternoId) :
+      exigirSolicitante(clinicaId, solicitanteId)
   ]);
   if (contrato.codigo !== codigoContrato) {
     throw new ErroTiss(422, 'TISS_AUTORIZACAO_CONTRATO_DIVERGENTE', 'O contrato deve corresponder à cobertura selecionada.');
   }
+  const solicitante = dados.solicitanteExternoId ? pessoa.dados : credenciaisDoMembro(pessoa);
+  if (solicitante.cbo && dados.motivoCboDesconhecido) {
+    throw new ErroTiss(422, 'TISS_CBO_EXCECAO_INCOMPATIVEL', 'Já existe um CBO informado para o solicitante.');
+  }
   const { operadoraId, codigoPrestador, catalogoTussVersao } = contrato;
+  const tarifas = new Set((contrato.tarifas ?? []).filter(tarifa => tarifaValida(tarifa, contrato.regras)).map(tarifa => tarifa.codigoTuss));
+  if (dados.procedimentos.some(item => !tarifas.has(item.codigoTuss))) {
+    throw new ErroTiss(422, 'TISS_AUTORIZACAO_PROCEDIMENTO_INVALIDO', 'Selecione procedimentos com tarifa vigente neste contrato.');
+  }
   await exigirCodigos(catalogoTussVersao, vigencia.inicio, dados.procedimentos.map(item => item.codigoTuss));
 
   try {
     const senhaCifrada = chaves ? cifrarSenha(senha, chaves.cifra, { clinicaId, pacienteId, numeroGuia: dados.numeroGuia }) : undefined;
     const doc = await AutorizacaoTiss.create({
-      ...dados, clinicaId, operadoraId, codigoPrestador, catalogoTussVersao, senhaCifrada,
+      ...dados, solicitante, clinicaId, operadoraId, codigoPrestador, catalogoTussVersao, senhaCifrada,
       coberturaVersao: cobertura.versao, contratoVersao: contrato.versao, auditoria: ato, chavesUnicas: [ato.chave]
     });
     return { criado: true, dados: dadosAutorizacao(doc) };
@@ -522,5 +544,5 @@ async function registrarSessaoDispensada(contexto, { evolucaoId, itemId, request
 
 module.exports = {
   listarAutorizacoes, listarFilaFaturamento, consultarAutorizacao, criarAutorizacao, registrarSessao, registrarSessaoAssistencial,
-  estadoDasSessoes, lerSenhaAutorizacao, exigirSolicitante, registrarSessaoDispensada
+  estadoDasSessoes, lerSenhaAutorizacao, exigirSolicitante, credenciaisDoMembro, registrarSessaoDispensada
 };

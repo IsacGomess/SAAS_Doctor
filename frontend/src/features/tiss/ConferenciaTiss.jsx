@@ -60,6 +60,11 @@ function campoComErro(problemas, nome) {
   return problemas.find(p => p.campo === nome);
 }
 
+Object.assign(rotulos, {
+  nomeSolicitante: 'Nome do profissional solicitante', conselhoSolicitante: 'Conselho do solicitante',
+  registroSolicitante: 'Registro do solicitante', ufSolicitante: 'UF do solicitante'
+});
+
 export function Campo({ definicao, valor, mudar, problema }) {
   const [nome, rotulo, opcoesCampo] = definicao;
   const { opcoes, booleano: converter, textarea, ...atributos } = opcoesCampo;

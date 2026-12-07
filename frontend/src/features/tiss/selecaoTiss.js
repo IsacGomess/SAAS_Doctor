@@ -86,6 +86,7 @@ const mensagens = {
   TISS_COMPROVACAO_NECESSARIA: 'Registre o comprovante da sessão.',
   TISS_EXECUCAO_ORIGEM_INATIVA: 'Confira a execução e a assinatura na evolução de origem.',
   TISS_PACIENTE_NAO_ENCONTRADO: 'Cadastro do paciente indisponível na clínica.',
+  TISS_SOLICITANTE_EXTERNO_INCOMPLETO: 'Complete o dado no cadastro do solicitante externo em Convênios e autorizações do paciente.',
   TISS_CREDENCIAL_NECESSARIA: 'Confira conselho, número de registro, UF e CBO do profissional.',
   TISS_CBO_INCOMPATIVEL: 'Confira o CBO do profissional. O código deve ser aceito pela versão de comunicação do contrato.',
   TISS_PERFIL_PRESTADOR_INCOMPLETO: 'Confira faturadora, operadora e CNES da unidade.',

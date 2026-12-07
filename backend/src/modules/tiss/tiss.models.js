@@ -174,6 +174,7 @@ const coberturaSchema = new Schema({
   codigo: { ...codigoInterno(), required() { return this.versao != null; } },
   versao: { type: Number, required() { return this.codigo != null; }, min: 1, validate: Number.isSafeInteger },
   ativo: { type: Boolean, default: true },
+  plano: { type: String, trim: true, maxlength: 100 },
   carteira: { type: String, required: true, trim: true, maxlength: 20, select: false },
   validadeCarteira: { type: String, validate: value => value === null || dataCalendario(value) },
   vigencia: { type: vigenciaSchema, required: true },

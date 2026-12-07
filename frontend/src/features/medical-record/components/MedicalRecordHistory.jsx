@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useParams, useSearchParams } from 'react-router-dom';
+import { useOutletContext, useParams, useSearchParams } from 'react-router-dom';
 import {
   getPatientAttendanceList,
   getMedicalRecords,
@@ -15,6 +15,8 @@ import { getSubscription } from '../../../services/billing';
 import { getPatientAge } from '../../../utils/patientBirthDate';
 import { createPortal } from 'react-dom';
 import ClinicalSignaturesModal from './ClinicalSignaturesModal';
+import { CadastrosPacienteTiss } from '../../tiss/CadastrosPacienteTiss';
+import { capacidadesTiss } from '../../tiss/tissApi';
 import { ConfirmarProcedimentos } from './ConfirmarProcedimentos';
 
 const formatDate = (value) => {
@@ -53,6 +55,10 @@ const MedicalRecordHistory = () => {
   const { patientId } = useParams();
   const [parametros] = useSearchParams();
   const [execucao, setExecucao] = useState(null);
+  const [mostrarConvenios, setMostrarConvenios] = useState(false);
+  const { contextoTiss } = useOutletContext() ?? {};
+  const capacidades = contextoTiss?.dados?.capacidades ?? [];
+  const podeGerirConvenios = capacidades.some(capacidade => [capacidadesTiss.configurar, capacidadesTiss.autorizar].includes(capacidade));
   const userRole = localStorage.getItem('role') || '';
   const [subscriptionPlan, setSubscriptionPlan] = useState(null);
   const [activeTab, setActiveTab] = useState('evolution');
@@ -1486,6 +1492,8 @@ const MedicalRecordHistory = () => {
             <h2 className="fw-bold m-0" style={{ color: '#2C3E50' }}>Prontuário do Paciente</h2>
             <p className="text-muted m-0">Visualize a evolução, histórico clínico e prescrições do paciente.</p>
             <div className="d-flex flex-wrap gap-2 mt-3">
+              {podeGerirConvenios && patient?._id && <button type="button" className="btn btn-outline-secondary"
+                onClick={() => setMostrarConvenios(true)}>Convênios e autorizações</button>}
               <a
                 href="https://cremesp.org.br/?siteAcao=cid10"
                 target="_blank"
@@ -1578,6 +1586,8 @@ const MedicalRecordHistory = () => {
           </div>
         </div>
       </div>
+      {podeGerirConvenios && mostrarConvenios && patient?._id && <CadastrosPacienteTiss key={patient._id}
+        paciente={patient} capacidades={capacidades} fechar={() => setMostrarConvenios(false)} />}
       {execucao && <ConfirmarProcedimentos key={execucao._id} pacienteId={patientId} evolucao={execucao}
         agendamentoInicial={parametros.get('agendamento')} dataInicial={parametros.get('data')} fechar={() => setExecucao(null)} />}
     </div>

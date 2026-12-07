@@ -1,3 +1,4 @@
+const Convenio = require('../convenios/convenio.model.js');
 const { z } = require('zod');
 const { id, codigo } = require('./tiss.http.js');
 const { CAPACIDADES_TISS, CoberturaPacienteTiss, OperadoraTiss, codigoTuss22 } = require('./tiss.models.js');
@@ -46,7 +47,7 @@ async function consultarPlanejamento(clinicaId, pacienteId, data) {
   const pendencias = [];
   for (const codigoCobertura of codigos.sort()) {
     try {
-      const { contrato } = await resolverCoberturaVigente(clinicaId, pacienteId, codigoCobertura, data);
+      const { cobertura, contrato } = await resolverCoberturaVigente(clinicaId, pacienteId, codigoCobertura, data, undefined, '+carteira');
       const operadora = await OperadoraTiss.findOne({ _id: contrato.operadoraId, ativa: true }).select('nome').read('primary').lean();
       if (!operadora) continue;
       const tarifas = contrato.tarifas ?? [];
@@ -57,9 +58,14 @@ async function consultarPlanejamento(clinicaId, pacienteId, data) {
         .map(tarifa => ({
           codigoTuss: tarifa.codigoTuss, termo: nomes.get(tarifa.codigoTuss), exigeAutorizacao: autorizacaoExigida(contrato.regras, tarifa)
         }));
+      const convenio = cobertura.convenioId && await Convenio.findOne({ clinicaId, _id: cobertura.convenioId })
+        .select('nome').read('primary').lean();
       if (procedimentos.length) coberturas.push({
         codigo: codigoCobertura, codigoContrato: contrato.codigo, operadora: operadora.nome,
-        nomeContrato: contrato.nome ?? null, procedimentos
+        nomeContrato: contrato.nome ?? null, procedimentos,
+        ...(convenio?.nome && { convenioNome: convenio.nome }),
+        ...(cobertura.plano && { plano: cobertura.plano }),
+        ...(cobertura.carteira?.length > 4 && { finalCarteira: cobertura.carteira.slice(-4) })
       });
       else pendencias.push('Configure uma tarifa com procedimento TUSS vigente na data do atendimento.');
     } catch (erro) {

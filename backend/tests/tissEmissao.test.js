@@ -9,6 +9,8 @@ const Patient = require('../src/modules/patients/patient.model.js');
 const User = require('../src/modules/users/user.model.js');
 const Evolution = require('../src/modules/patients/evolution.model.js');
 const { ExecucaoAssistencial } = require('../src/modules/patients/execucao.model.js');
+const { SolicitanteExternoTiss } = require('../src/modules/tiss/tiss.solicitantes.js');
+const { validarXmls } = require('../src/modules/tiss/tiss.xsd.js');
 const { AutorizacaoTiss } = require('../src/modules/tiss/tiss.autorizacao.model.js');
 const {
   CoberturaPacienteTiss, ContratoTissVersao, OperadoraTiss, EntidadeFaturadoraTiss, UnidadeExecutanteTiss,
@@ -17,7 +19,7 @@ const {
 const { EmissaoTiss, SequenciaEmissaoTiss, GuardaEmissaoTiss } = require('../src/modules/tiss/tiss.emissao.model.js');
 const { prepararGuias, dataHoraEmissao } = require('../src/modules/tiss/tiss.preparo.js');
 const { dividirLotes } = require('../src/modules/tiss/tiss.lote.js');
-const { preverEmissao, fecharEmissao, baixarLote } = require('../src/modules/tiss/tiss.emissao.service.js');
+const { preverEmissao, fecharEmissao, baixarLote, listarEmissoes } = require('../src/modules/tiss/tiss.emissao.service.js');
 const { gravarRevisaoParaEmissao } = require('../src/modules/tiss/tiss.emissao.guarda.js');
 const { registrarSessao } = require('../src/modules/tiss/tiss.autorizacao.service.js');
 const { criarTokenPrevia, validarTokenPrevia, abrirArquivo, sha256 } = require('../src/modules/tiss/tiss.arquivo.js');
@@ -223,6 +225,43 @@ function persistenciaEmissao(t, autorizacao) {
 }
 
 const pacote = process.env.TISS_TEST_XSD_ZIP;
+test('SP/SADT usa o solicitante externo preservado e separa o contratado executante', {
+  skip: !pacote ? 'Informe TISS_TEST_XSD_ZIP com o pacote ANS de Comunicação 202511.' : false
+}, async t => {
+  const { autorizacao } = preparar(t);
+  const pasta = await mkdtemp(join(tmpdir(), 'med1-tiss-solicitante-'));
+  t.after(() => rm(pasta, { recursive: true, force: true }));
+  process.env.TISS_XSD_DIR = join(pasta, 'schema');
+  t.after(() => { delete process.env.TISS_XSD_DIR; });
+  execFileSync('python3', [join(__dirname, '../scripts/preparar-xsd-tiss.py'), pacote, process.env.TISS_XSD_DIR]);
+  autorizacao.solicitanteExternoId = id(40);
+  delete autorizacao.solicitanteId;
+  autorizacao.solicitante = { nome: 'Solicitante preservado' };
+  autorizacao.contratadoSolicitante = { nome: 'Contratado solicitante', codigoNaoInformado: true };
+  const cadastro = { dados: { nome: 'Solicitante atual', conselho: 'CRM', registro: '0042' } };
+  executarLeitura(t, SolicitanteExternoTiss, cadastro);
+
+  let plano = await prepararGuias(contexto, selecao, agora);
+  assert.ok(plano.pendencias.some(p => p.campo === 'ufSolicitante'));
+  assert.ok(plano.pendencias.some(p => p.campo === 'cboSolicitante'));
+  assert.equal(plano.guias.length, 0);
+  cadastro.dados.uf = 'PE';
+  autorizacao.motivoCboDesconhecido = 'CBO indisponível no documento e não obtido no contato.';
+  plano = await prepararGuias(contexto, selecao, agora);
+  assert.deepEqual(plano.pendencias, []);
+  const [lote] = dividirLotes(plano.guias, dataHoraEmissao(agora), 1);
+  const xml = lote.xml.toString('latin1');
+  assert.match(xml, /<ans:nomeProfissional>Solicitante preservado<\/ans:nomeProfissional>/);
+  assert.match(xml, /<ans:contratadoSolicitante><ans:codigoPrestadorNaOperadora>99999999999999</);
+  assert.match(xml, /<ans:contratadoExecutante><ans:codigoPrestadorNaOperadora>000007</);
+  assert.match(xml, /<ans:CBOS>999999<\/ans:CBOS>/);
+  await validarXmls('04.03.00', [lote.xml]);
+  cadastro.dados.cbo = '225125';
+  const atualizado = await prepararGuias(contexto, selecao, agora);
+  assert.equal(atualizado.guias[0].solicitante.cbo, '225125');
+  assert.equal(plano.guias[0].solicitante.cbo, '999999');
+});
+
 test('fechamento atômico preserva XML e snapshot, recupera idempotência e rejeita duplicidade', {
   skip: !pacote ? 'Informe TISS_TEST_XSD_ZIP com o pacote ANS de Comunicação 202511.' : false
 }, async t => {
@@ -278,6 +317,15 @@ test('fechamento atômico preserva XML e snapshot, recupera idempotência e reje
   assert.equal(emitida.criado, true);
   assert.equal(autorizacao.emissoes.length, 2);
   assert.equal(emissoes.length, 1);
+
+  const listar = t.mock.method(EmissaoTiss, 'find', filtro => ({
+    ...consulta(() => emissoes.filter(doc => String(doc.clinicaId) === filtro.clinicaId)),
+    limit() { return this; }
+  }));
+  assert.equal((await listarEmissoes(contexto.clinicaId, { limite: 25 })).itens.length, 1);
+  const outraClinica = id(99);
+  assert.deepEqual(await listarEmissoes(outraClinica, { limite: 25 }), { itens: [], proximoCursor: null });
+  assert.deepEqual(listar.mock.calls.at(-1).arguments[0], { clinicaId: outraClinica });
 
   const pedidoVencedor = { ...entrada, requestId: pedido(vencedora + 1) };
   EmissaoTiss.findOne.mock.mockImplementationOnce(() => consulta(() => null));
