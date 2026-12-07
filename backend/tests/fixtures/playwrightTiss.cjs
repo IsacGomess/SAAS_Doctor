@@ -12,6 +12,11 @@ const placeholders = {
 const controles = 'input, select, textarea';
 const exato = { exact: true };
 
+function controlePorPapel(pagina, papel, seletor) {
+  // Um papel e um destino estável identificam o controle mesmo quando o ícone compõe seu nome acessível.
+  return pagina.getByRole(papel).and(pagina.locator(seletor));
+}
+
 async function confirmarLogin(pagina, origem, clicar, formulario) {
   await clicar('ENTRAR', formulario, {
     resposta: { metodo: 'POST', caminho: /^\/api\/users\/login$/, status: 200 }
@@ -67,8 +72,19 @@ async function iniciarChromium(t, origem, senha) {
     return await modal.count() ? modal : pagina;
   }
 
-  async function clicar(texto, escopo, { resposta } = {}) {
+  async function clicar(texto, escopo, { resposta, papelAlvo } = {}) {
     ultimaAcao = { tipo: 'clique', texto, escopo };
+    const alvo = papelAlvo ? controlePorPapel(pagina, papelAlvo, escopo) : await localizarAcao(texto, escopo);
+    if (!resposta) return alvo.click();
+    const [http] = await Promise.all([
+      pagina.waitForResponse(item => new URL(item.url()).origin === origem &&
+        item.request().method() === resposta.metodo && resposta.caminho.test(new URL(item.url()).pathname)),
+      alvo.click()
+    ]);
+    assert.equal(http.status(), resposta.status, `Resposta HTTP de ${texto}`);
+  }
+
+  async function localizarAcao(texto, escopo) {
     const area = await areaAtiva(escopo);
     const papel = role => area.getByRole(role, { name: texto, ...exato });
     // Alguns controles da interface não têm papel nativo ou usam nomes visual e acessível diferentes.
@@ -77,15 +93,8 @@ async function iniciarChromium(t, origem, senha) {
       .or(escopo ? pagina.locator(escopo).and(pagina.getByTitle(texto, exato)) : area.getByTitle(texto, exato))
       .filter({ visible: true });
     // Um escopo explícito pode ser o próprio botão, por exemplo a linha da agenda.
-    const alvo = escopo ? controle.or(pagina.getByRole('button', { name: texto, ...exato })
+    return escopo ? controle.or(pagina.getByRole('button', { name: texto, ...exato })
       .and(pagina.locator(escopo)).filter({ visible: true })) : controle;
-    if (!resposta) return alvo.click();
-    const [http] = await Promise.all([
-      pagina.waitForResponse(item => new URL(item.url()).origin === origem &&
-        item.request().method() === resposta.metodo && resposta.caminho.test(new URL(item.url()).pathname)),
-      alvo.click()
-    ]);
-    assert.equal(http.status(), resposta.status, `Resposta HTTP de ${texto}`);
   }
 
   async function mudar(rotulo, valor, porTexto = false, escopo = null) {
@@ -168,4 +177,4 @@ async function iniciarChromium(t, origem, senha) {
   };
 }
 
-module.exports = { iniciarChromium, confirmarLogin, medirViewportsChromium };
+module.exports = { iniciarChromium, confirmarLogin, medirViewportsChromium, controlePorPapel };

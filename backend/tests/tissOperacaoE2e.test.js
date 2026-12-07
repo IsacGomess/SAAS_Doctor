@@ -9,6 +9,8 @@ const { createHash, randomBytes, randomUUID } = require('node:crypto');
 const { setTimeout: pause } = require('node:timers/promises');
 const mongoose = require('mongoose');
 const { instanciarMongo, portaLocal } = require('./fixtures/mongoDescartavel.cjs');
+const { lerConsumoLimite } = require('./fixtures/limiteTiss.cjs');
+const { abrirFaturamentoPeloMenu, verificarListasIsoladas } = require('./fixtures/isolamentoTiss.cjs');
 const {
   chaveElemento, rotaWebDriver, lerRespostaWebDriver, repetirLeituraDoDocumento,
   scriptNaPagina, inspecionarClique, preencherCampo, inspecionarPagina
@@ -87,7 +89,8 @@ async function prepararDados(t, pasta, dia) {
   const { ExecucaoAssistencial } = base('patients/execucao.model.js');
   const { AutorizacaoTiss } = base('tiss/tiss.autorizacao.model.js');
   const emissao = base('tiss/tiss.emissao.model.js');
-  const todos = Object.values({ ...modelos, ...emissao, AutorizacaoTiss, ExecucaoAssistencial })
+  const { SolicitanteExternoTiss } = base('tiss/tiss.solicitantes.js');
+  const todos = Object.values({ ...modelos, ...emissao, AutorizacaoTiss, ExecucaoAssistencial, SolicitanteExternoTiss })
     .filter(item => typeof item?.createIndexes === 'function');
   for (const model of todos) {
     await model.createCollection();
@@ -145,7 +148,7 @@ function consultasAutenticadas(origem, navegador) {
   return { requisitar, requisicoes };
 }
 
-async function safari(checar, porta, origem) {
+async function safari(checar, porta, origem, respostasListagens) {
   async function enviar(metodo, caminho, dados) {
     const resposta = await fetch(`http://127.0.0.1:${porta}${caminho}`, {
       method: metodo, signal: AbortSignal.timeout(10_000),
@@ -190,7 +193,7 @@ async function safari(checar, porta, origem) {
       return estado.confirmado;
     }, texto);
   };
-  async function clicar(texto, escopo, { porTeclado = false } = {}) {
+  async function clicar(texto, escopo, { porTeclado = false, resposta, papelAlvo } = {}) {
     const acao = porTeclado ? 'ativação por teclado' : 'clique';
     ultimaAcao = { tipo: acao, texto, escopo };
     ultimoClique = { texto, escopo };
@@ -207,12 +210,18 @@ async function safari(checar, porta, origem) {
       erro.message += ` · último estado ${ultimoClique.estado?.situacao ?? 'indeterminado'}`;
       throw erro;
     });
+    const anteriores = respostasListagens.length;
     try {
       if (porTeclado) await comando('POST', `/element/${elementoId}/value`, { text: '\uE007' });
       else await comando('POST', `/element/${elementoId}/click`, {});
     } catch (erro) {
       erro.message = `${acao} em "${texto}" · ${erro.message}`;
       throw erro;
+    }
+    if (resposta && papelAlvo) {
+      const http = await aguardar(() => respostasListagens.slice(anteriores).find(item =>
+        item.metodo === resposta.metodo && resposta.caminho.test(item.caminho)), `resposta HTTP de ${texto}`);
+      assert.equal(http.status, resposta.status, `Resposta HTTP de ${texto}`);
     }
   }
   function mudar(rotulo, valor, porTexto = false, escopo = null) {
@@ -314,10 +323,15 @@ async function iniciarAmbiente(t, executor) {
   const origem = `http://127.0.0.1:${portaFrontend}`;
   const api = `http://127.0.0.1:${portaBackend}`;
   const chave = () => randomBytes(32).toString('base64');
-  const conferirBackend = iniciar(t, process.execPath, [join(backend, 'src/server.js')], {
+  const arquivoConsumo = join(pasta, 'consumo-geral.ndjson');
+  await writeFile(arquivoConsumo, '', { mode: 0o600 });
+  const conferirBackend = iniciar(t, process.execPath, [
+    '--require', join(__dirname, 'fixtures/limiteTiss.cjs'), join(backend, 'src/server.js')
+  ], {
     cwd: pasta,
     env: { PATH: process.env.PATH, NODE_ENV: 'test', TZ: 'America/Recife', HOST: '127.0.0.1',
       PORT: String(portaBackend), MONGO_URI: uri, FRONTEND_URL: origem,
+      TISS_E2E_CONTADOR_ARQUIVO: arquivoConsumo,
       JWT_SECRET: chave(), JWT_REFRESH_SECRET: chave(), CSRF_SECRET: chave(), RESEND_API_KEY: 'med1-fixture-only',
       STRIPE_SECRET_KEY: 'sk_test_fixture', TISS_ENABLED: 'true', TISS_XSD_DIR: dados.xsd,
       TISS_AUTORIZACAO_KEY: chave(), TISS_ARQUIVO_KEY: chave() }
@@ -329,6 +343,7 @@ async function iniciarAmbiente(t, executor) {
   process.env.VITE_API_URL = origem;
   const { createServer } = await import(pathToFileURL(join(frontend, 'node_modules/vite/dist/node/index.js')));
   const respostasRevisao = [];
+  const respostasListagens = [];
   const vite = await createServer({ root: frontend, envDir: false, server: {
     host: '127.0.0.1', port: portaFrontend, strictPort: true, proxy: { '/api': {
       target: api,
@@ -336,6 +351,11 @@ async function iniciarAmbiente(t, executor) {
         proxy.on('proxyRes', (resposta, requisicao) => {
           if (requisicao.method === 'POST' && /^\/api\/tiss\/contratos\/[^/?]+\/revisoes(?:\?|$)/.test(requisicao.url)) {
             respostasRevisao.push({ statusHttp: resposta.statusCode });
+          }
+          const caminho = requisicao.url.split('?')[0];
+          if (executor === 'safari' && requisicao.method === 'GET' &&
+              ['/api/patients/list', '/api/tiss/lotes'].includes(caminho)) {
+            respostasListagens.push({ metodo: requisicao.method, caminho, status: resposta.statusCode });
           }
         });
       }
@@ -347,15 +367,16 @@ async function iniciarAmbiente(t, executor) {
   if (executor === 'safari') {
     const portaSafari = await portaLocal();
     const conferirSafari = iniciar(t, '/usr/bin/safaridriver', ['--port', String(portaSafari)], undefined, () => navegador?.fechar());
-    navegador = await safari(conferirSafari, portaSafari, origem);
+    navegador = await safari(conferirSafari, portaSafari, origem, respostasListagens);
   } else {
     const { iniciarChromium } = require('./fixtures/playwrightTiss.cjs');
     navegador = await iniciarChromium(t, origem, senha);
   }
-  return { navegador: { ...navegador, ...consultasAutenticadas(origem, navegador) }, executor, respostasRevisao, dia, ontem, ...dados };
+  return { navegador: { ...navegador, ...consultasAutenticadas(origem, navegador) }, arquivoConsumo, executor,
+    respostasRevisao, dia, ontem, ...dados };
 }
 
-async function capturarFalha(t, { navegador, respostasRevisao, executor } = {}, erro) {
+async function capturarFalha(t, { navegador, arquivoConsumo, respostasRevisao, executor } = {}, erro) {
   const base = join(backend, '.cache', 'tiss-e2e');
   await mkdir(base, { recursive: true, mode: 0o700 });
   const pasta = await mkdtemp(join(base, 'falha-'));
@@ -388,6 +409,9 @@ async function capturarFalha(t, { navegador, respostasRevisao, executor } = {}, 
     }
   } else {
     captura.falhasDeCaptura.navegador = 'O navegador não chegou a ser iniciado.';
+  }
+  if (arquivoConsumo) {
+    captura.consumoLimite = await lerConsumoLimite(arquivoConsumo).catch(() => null);
   }
   await writeFile(join(pasta, 'contexto.json'), JSON.stringify(captura, null, 2), { mode: 0o600 });
   t.diagnostic(`Evidências da falha E2E em ${pasta}`);
@@ -557,11 +581,12 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
   await clicar('Adicionar cobertura');
   await mudar('Convênio', vinculo.convenioId);
   await mudar('Carteira do beneficiário', '000012345');
+  await mudar('Plano (opcional)', 'Plano Sintético E2E');
   await mudar('Validade da carteira', dia);
   await mudar('Início da cobertura', ontem);
   await clicar('Salvar cobertura');
   await ver('Cobertura gravada.');
-  await ver('GEAP — ' + nomeContrato);
+  await ver('GEAP — Plano Sintético E2E — ' + nomeContrato);
   await clicar('Adicionar cobertura');
   await mudar('Convênio', vinculoPendente.convenioId);
   await ver('ainda não tem contrato elegível nesta data');
@@ -577,15 +602,40 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
   assert.equal(coberturaPendente.codigoContrato, null);
   assert.equal(coberturaPendente.vigenciaDeclarada.fim, null);
   const plano = await consultar('/api/tiss/pacientes/' + pacientes + '/planejamento?data=' + dia);
+  assert.equal(plano.coberturas[0].plano, 'Plano Sintético E2E');
+  assert.equal(plano.coberturas[0].finalCarteira, '2345');
   assert.ok(plano.pendencias.some(item => item.includes('Publique um contrato')));
   t.diagnostic('6/12 · Duas carteiras no mesmo paciente, inclusive convênio com pendência financeira.');
 
-  for (const [numeroGuia, dataAutorizacao, fim] of [['GEAP0001', dia, ''], ['GEAPEXPIRADA', ontem, ontem]]) {
+  const externoCompleto = 'Profissional Externo E2E';
+  const externoParcial = 'Solicitante Parcial E2E';
+  for (const [numeroGuia, dataAutorizacao, fim] of [['GEAP0001', dia, ''], ['GEAPEXPIRADA', ontem, ontem], ['GEAPPARCIAL', dia, '']]) {
     await clicar('Registrar autorização');
     await mudar('Início da autorização', dataAutorizacao);
     if (fim) await mudar('Fim da autorização', fim);
     await mudar('Cobertura', coberturaAtiva.codigo);
-    await mudar('Profissional solicitante', profissionalId);
+    if (numeroGuia === 'GEAPEXPIRADA') {
+      await mudar('Profissional solicitante', profissionalId);
+    } else {
+      const completo = numeroGuia === 'GEAP0001';
+      await mudar('Tipo de solicitante', 'externo');
+      await clicar('Novo solicitante externo');
+      await mudar('Nome completo do solicitante', completo ? externoCompleto : externoParcial);
+      if (completo) {
+        await mudar('Conselho do solicitante', 'CRM');
+        await mudar('Registro do solicitante', '000731');
+        await mudar('UF do solicitante', 'PE');
+        await mudar('Buscar CBO por nome ou código', '225125');
+        await clicar('Buscar CBO');
+        await mudar('Ocupação TUSS', '225125');
+      }
+      await clicar('Salvar solicitante externo');
+      await ver(completo ? 'Credenciais cadastradas para este solicitante.' : 'Complete as credenciais que faltam antes do faturamento.');
+      if (completo) {
+        await mudar('Nome do contratado solicitante', 'Prestador Solicitante E2E');
+        await mudar('Código do contratado solicitante na operadora', '010198');
+      }
+    }
     await mudar('Número da guia da operadora', numeroGuia);
     await mudar('Data da autorização', dataAutorizacao);
     await mudar('Senha da autorização (quando informada)', '000123');
@@ -594,7 +644,15 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
     await ver(numeroGuia);
   }
   await ver('Fora da vigência');
-  t.diagnostic('7/12 · Autorização válida e vencida cadastradas pela interface.');
+  const autorizacoesCriadas = (await consultar(`/api/tiss/autorizacoes?pacienteId=${pacientes}`)).itens;
+  const parcial = autorizacoesCriadas.find(item => item.numeroGuia === 'GEAPPARCIAL');
+  assert.equal(parcial.solicitanteNome, externoParcial);
+  const previaParcial = await requisitar('/api/tiss/lotes/previsao', 'POST', { selecao: [{ autorizacaoId: parcial.id }] });
+  assert.equal(previaParcial.status, 200);
+  assert.equal(previaParcial.corpo.data.valida, false);
+  assert.ok(previaParcial.corpo.data.pendencias.some(item => item.campo === 'registroSolicitante'));
+  assert.ok(previaParcial.corpo.data.pendencias.some(item => item.campo === 'cboSolicitante'));
+  t.diagnostic('7/12 · Autorizações interna vencida, externa completa e externa parcial registradas pela interface.');
   await captura('paciente-desktop');
   await fecharConferencia();
 
@@ -712,7 +770,7 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
   const saldoRealizado = (await consultar(autorizacaoUrl)).contagem;
   assert.equal(saldoRealizado.disponiveis, 0);
   assert.equal(saldoRealizado.realizadas, 1);
-  await abrir('/dashboard/faturamento-tiss');
+  await abrirFaturamentoPeloMenu(clicar);
   await ver('Guia GEAP0001');
   t.diagnostic('10/12 · O faturamento recebe automaticamente a execução autorizada e preserva a particular fora da fila.');
 
@@ -732,7 +790,7 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
     el.getClientRects().length && el.innerText.trim() === 'Confirmar fechamento')), false);
   await clicar('Corrigir');
   const camposGuia = [
-    ['atendimentoRN', 'Atendimento a recém-nascido', 'N'], ['solicitanteDoContrato', 'Solicitante do próprio contrato', true],
+    ['atendimentoRN', 'Atendimento a recém-nascido', 'N'], ['solicitanteDoContrato', 'Solicitante do próprio contrato', false],
     ['dataSolicitacao', 'Data da solicitação', dia], ['caraterAtendimento', 'Caráter do atendimento', '1'],
     ['tipoAtendimento', 'Tipo de atendimento', '03'], ['indicacaoAcidente', 'Indicador de acidente', '9'],
     ['regimeAtendimento', 'Regime do atendimento', '01'], ['indicacaoClinica', 'Indicação clínica conforme a solicitação', 'Fisioterapia sintética']
@@ -776,6 +834,10 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
   assert.match(xml, /000012345/);
   assert.match(xml, /000123/);
   assert.match(xml, /09:30:00/);
+  assert.match(xml, /<ans:contratadoSolicitante><ans:codigoPrestadorNaOperadora>010198</);
+  assert.match(xml, /<ans:nomeProfissional>Profissional Externo E2E</);
+  assert.match(xml, /<ans:CBOS>225125</);
+  assert.match(xml, /<ans:contratadoExecutante><ans:codigoPrestadorNaOperadora>010101</);
   assert.equal(createHash('sha256').update(bytesXml).digest('hex'), lote.arquivoSha256);
   const { validarXmls } = require('../src/modules/tiss/tiss.xsd.js');
   await validarXmls(lote.comunicacao, [bytesXml], xsd);
@@ -850,11 +912,12 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
   assert.deepEqual(contextoIsolado.capacidades.sort(), contexto.capacidades.sort());
   assert.deepEqual((await consultar('/api/convenios/list')).convenios, []);
   assert.deepEqual((await consultar('/api/tiss/convenios/vinculos')).itens, []);
-  await abrir('/dashboard/patients');
-  await ver('Nenhum paciente encontrado');
-  await abrir('/dashboard/faturamento-tiss');
-  await clicar('Lotes');
-  await ver('Nenhum lote gerado');
+  assert.deepEqual((await consultar('/api/tiss/autorizacoes/solicitantes-externos')).itens, []);
+  await verificarListasIsoladas({
+    clicar, ver,
+    verificarRota: caminho => aguardar(() => lerPagina(destino => location.pathname === destino, caminho),
+      `navegação do Dashboard para ${caminho}`)
+  });
   const inacessiveis = await requisicoes([
     { caminho: autorizacaoUrl },
     { caminho: contratoUrl },
@@ -877,6 +940,14 @@ test(`MED1 completo em ${executor} e MongoDB replica set, do cadastro ao XML SP/
   try {
     ambiente = await iniciarAmbiente(t, executor);
     await executarJornada(t, ambiente);
+    const consumo = await lerConsumoLimite(ambiente.arquivoConsumo);
+    t.diagnostic(`Rate limit geral · ${consumo.usadas}/${consumo.limite} usadas, ${consumo.restantes} disponíveis.`);
+    t.diagnostic(`Consumo por endpoint · ${JSON.stringify(consumo.porEndpoint)}`);
+    assert.deepEqual(consumo.chaves, ['127.0.0.1']);
+    assert.equal(consumo.janelas, 1);
+    assert.equal(consumo.registros, consumo.usadas);
+    assert.equal(consumo.bloqueadas, 0);
+    assert.ok(consumo.restantes >= 50, 'A jornada deve terminar com pelo menos 50 requisições disponíveis no limite geral.');
   } catch (erro) {
     await capturarFalha(t, ambiente ?? { executor }, erro).catch(falha => {
       t.diagnostic(`Não foi possível gravar as evidências da falha E2E. ${falha.message}`);
