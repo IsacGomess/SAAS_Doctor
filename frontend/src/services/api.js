@@ -1,36 +1,26 @@
 import axios from 'axios';
+import { criarCsrfEmMemoria } from './csrfEmMemoria.js';
+import { reiniciarLeiturasDaSessao } from './requisicaoEmCurso.js';
 
 const api = axios.create({
     baseURL: import.meta.env.VITE_API_URL,
     withCredentials: true
 });
 
-// CSRF token armazenado somente em memória
-let csrfToken = null;
-
-
-// Carrega um novo CSRF token do backend
-export const loadCsrfToken = async () => {
+const csrf = criarCsrfEmMemoria(async () => {
     try {
         const res = await api.get('/api/users/csrf-token');
-
-        csrfToken = res.data?.csrfToken || null;
-
-        return csrfToken;
-
+        return res.data?.csrfToken || null;
     } catch (err) {
         console.error('[CSRF] failed to load token', err);
-
-        csrfToken = null;
-
         return null;
     }
-};
+});
 
-
-// Limpa o CSRF token da memória ao encerrar a sessão
+export const loadCsrfToken = csrf.carregar;
 export const clearCsrfToken = () => {
-    csrfToken = null;
+    csrf.limpar();
+    reiniciarLeiturasDaSessao();
 };
 
 
@@ -57,14 +47,15 @@ api.interceptors.request.use(async (config) => {
         '/api/users/csrf-token'
     ].some((path) => url.includes(path));
 
-    if (needsCsrf && !csrfToken && !shouldSkipCsrfBootstrap) {
+    if (needsCsrf && !shouldSkipCsrfBootstrap) {
         try {
-            await loadCsrfToken();
-        } catch (_) {
+            if (!csrf.ler()) await loadCsrfToken();
+        } catch {
             // Ignora bootstrap falho e deixa o backend responder normalmente.
         }
     }
 
+    const csrfToken = csrf.ler();
     if (needsCsrf && csrfToken) {
 
         config.headers = config.headers || {};
@@ -108,7 +99,7 @@ api.interceptors.response.use(
             originalRequest._csrfRetry = true;
 
             try {
-                await loadCsrfToken();
+                await loadCsrfToken({ renovar: true });
                 return api(originalRequest);
             } catch (csrfError) {
                 return Promise.reject(csrfError);

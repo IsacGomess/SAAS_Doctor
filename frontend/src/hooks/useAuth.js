@@ -1,5 +1,16 @@
 import { useState, useEffect, useCallback } from 'react';
 import api, { loadCsrfToken, clearCsrfToken } from '../services/api'; 
+import { compartilharEmCurso } from '../services/requisicaoEmCurso.js';
+
+const lerPerfilInicial = compartilharEmCurso(async () => {
+    const res = await fetch('/api/users/me', { credentials: 'include' });
+    return res.ok ? res.json() : null;
+});
+
+const lerClinicaInicial = compartilharEmCurso(async () => {
+    const res = await fetch('/api/clinics/me', { credentials: 'include' });
+    return res.ok ? res.json() : null;
+});
 
 /**
  * Hook personalizado para gerenciar estado de autenticação
@@ -17,30 +28,29 @@ export const useAuth = ({ loadProfile = true } = {}) => {
     // Inicializa o estado de autenticação ao montar o componente
     useEffect(() => {
         if (!loadProfile) return;
+        let ativo = true;
 
         const initializeAuth = async () => {
             try {
                 // Tenta validar sessão no servidor usando cookie (credentials: include)
-                const res = await fetch('/api/users/me', { credentials: 'include' });
-                if (res.ok) {
-                    const json = await res.json();
+                const json = await lerPerfilInicial();
+                if (!ativo) return;
+                if (json) {
                     const u = json.user || {};
                     const effectiveRegistroProf = u.registroProf || u.numeroRegistroProfissional || '';
                     let clinicName = u.clinicName || u.clinicaName || '';
 
                     if (u.clinicaId) {
-                        localStorage.setItem('clinicaId', u.clinicaId);
                         try {
-                            const clinicResponse = await fetch('/api/clinics/me', { credentials: 'include' });
-                            if (clinicResponse.ok) {
-                                const clinicJson = await clinicResponse.json();
-                                clinicName = clinicJson?.clinica?.name || clinicName;
-                            }
+                            const clinicJson = await lerClinicaInicial();
+                            clinicName = clinicJson?.clinica?.name || clinicName;
                         } catch {
                             console.warn('[AUTH] falha ao buscar nome da clínica para a navbar');
                         }
                     }
 
+                    if (!ativo) return;
+                    if (u.clinicaId) localStorage.setItem('clinicaId', u.clinicaId);
                     if (u.name) localStorage.setItem('userName', u.name);
                     if (u.role) localStorage.setItem('role', u.role);
                     if (effectiveRegistroProf) localStorage.setItem('registroProf', effectiveRegistroProf);
@@ -62,13 +72,14 @@ export const useAuth = ({ loadProfile = true } = {}) => {
                         console.warn('[CSRF] falha ao restaurar token na inicialização');
                     }
 
-                    setIsLoading(false);
+                    if (ativo) setIsLoading(false);
                     return;
                 }
             } catch {
                 // Falha ao contatar servidor, faremos fallback para storage
             }
 
+            if (!ativo) return;
             // Fallback: usa dados cosméticos do localStorage sem garantir sessão
             try {
                 const storedName = localStorage.getItem('userName');
@@ -94,6 +105,7 @@ export const useAuth = ({ loadProfile = true } = {}) => {
         };
 
         initializeAuth();
+        return () => { ativo = false; };
     }, [loadProfile]);
 
     // Função para definir a área da clínica

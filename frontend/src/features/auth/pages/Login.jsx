@@ -1,6 +1,6 @@
 
 import { useState } from "react";
-import api, { loadCsrfToken } from "../../../services/api";
+import api, { clearCsrfToken, loadCsrfToken } from "../../../services/api";
 import { Link, useNavigate } from "react-router-dom"; // Importa o hook useNavigate
 import avatar from "../../../images/login-image.webp"; // Importa a imagem do avatar
 import AuthSuccessNotice from "../components/AuthSuccessNotice";
@@ -23,8 +23,8 @@ function Login() {
 
         // 💡 ALTERAÇÃO AQUI: Verificamos se o objeto 'user' ou os dados vieram (independente de ter a propriedade .success)
         if (response.data && (response.data.user || response.data.name)) {
-            
-            
+            // O novo cookie de sessão exige seu próprio token anti-CSRF.
+            clearCsrfToken();
             // Pega o nome do usuário de onde ele estiver no JSON
             const nomeUsuario = response.data.user?.name || response.data.name;
             localStorage.setItem('userName', nomeUsuario); 
@@ -64,7 +64,7 @@ function Login() {
             // Após login bem-sucedido, carregamos o CSRF token associado ao refreshToken
             try {
               await loadCsrfToken();
-            } catch (err) {
+            } catch {
               console.warn('[CSRF] não foi possível carregar o token após login');
             }
 
