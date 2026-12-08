@@ -3,8 +3,8 @@ const User = require('../users/user.model.js');
 const { conselhos, ufs, numeroRegistroParaTiss } = require('../users/user.credenciais.js');
 const { ErroExecucao, obterExecucaoConvenio } = require('../patients/execucao.service.js');
 const { AutorizacaoTiss } = require('./tiss.autorizacao.model.js');
-const { SolicitanteExternoTiss, conselhosExternos, ufsExternas, cboVigente } = require('./tiss.solicitantes.js');
-const { estadoDasSessoes, lerSenhaAutorizacao, credenciaisDoMembro } = require('./tiss.autorizacao.service.js');
+const { conselhosExternos, ufsExternas, cboVigente } = require('./tiss.solicitantes.js');
+const { estadoDasSessoes, lerSenhaAutorizacao, dadosSolicitanteDaAutorizacao } = require('./tiss.autorizacao.service.js');
 const {
   CoberturaPacienteTiss, ContratoTissVersao, OperadoraTiss, EntidadeFaturadoraTiss, UnidadeExecutanteTiss,
   CatalogoTussTiss, TermoTussTiss
@@ -76,7 +76,7 @@ function validarComplementos(dados, pendencia) {
   }
 }
 
-async function prepararItem({ doc, sessao, dados, complemento, clinicaId, dia, ler, sessaoMongo, pendencia }) {
+async function prepararItem({ doc, sessao, dados, complemento, clinicaId, dia, ler, sessaoMongo, pendencia, identificarExecutante }) {
   const { codigoTuss, dataRealizacao } = sessao;
   const filtro = { clinicaId, pacienteId: doc.pacienteId, codigo: doc.codigoCobertura };
   const cobertura = await ler.vigente(CoberturaPacienteTiss, filtro, dataRealizacao, '+carteira');
@@ -125,6 +125,7 @@ async function prepararItem({ doc, sessao, dados, complemento, clinicaId, dia, l
   if (!termo?.termo || termo.termo.length > 150) return pendencia('TISS_TERMO_INDISPONIVEL', 'codigoTuss');
 
   const origem = sessao.realizacao.origemAssistencial;
+  let credencialExecutante;
   if (origem) {
     let execucao;
     try {
@@ -144,6 +145,7 @@ async function prepararItem({ doc, sessao, dados, complemento, clinicaId, dia, l
       item.codigoTuss !== codigoTuss || !mesmaConfirmacao) {
       return pendencia('TISS_EXECUCAO_ORIGEM_INATIVA', 'origem');
     }
+    credencialExecutante = execucao.credencialExecutante;
   }
   if (origem && (complemento?.horaInicial || complemento?.horaFinal)) {
     return pendencia('TISS_HORARIO_FONTE_ASSISTENCIAL', 'horarios');
@@ -161,10 +163,17 @@ async function prepararItem({ doc, sessao, dados, complemento, clinicaId, dia, l
     return pendencia('TISS_CBO_INCOMPATIVEL', 'cboSolicitante');
   }
   const equipe = [];
+  if (identificarExecutante && origem && !complemento?.equipe?.some(item =>
+    item.profissionalId === origem.executanteId && item.grauPart)) {
+    return pendencia('TISS_EXECUTANTE_NA_EQUIPE', 'equipe');
+  }
   for (const item of complemento?.equipe ?? []) {
-    if (item.cbo === '999999' || (cbos && !cbos.has(item.cbo))) return pendencia('TISS_CBO_INCOMPATIVEL', 'equipe');
-    const profissional = await ler.um(User, { _id: item.profissionalId, clinicaId }, camposProfissional);
-    const dadosEquipe = credencial(profissional, item.cbo);
+    const atual = await ler.um(User, { _id: item.profissionalId, clinicaId }, camposProfissional);
+    const profissional = item.profissionalId === origem?.executanteId && credencialExecutante
+      ? { ...atual, ...credencialExecutante } : atual;
+    const cbo = profissional?.cboTiss || item.cbo;
+    if (cbo && (cbo === '999999' || (cbos && !cbos.has(cbo)))) return pendencia('TISS_CBO_INCOMPATIVEL', 'equipe');
+    const dadosEquipe = credencial(profissional, cbo);
     if (!dadosEquipe) return pendencia('TISS_CREDENCIAL_NECESSARIA', 'equipe');
     equipe.push({ ...dadosEquipe, id: item.profissionalId, codigoPrestador: item.codigoPrestador, grauPart: item.grauPart });
   }
@@ -196,10 +205,7 @@ async function prepararAutorizacao({ doc, entrada, estado, emitidas, sessoesIds,
   const dados = { ...entrada.dados };
   const paciente = await ler.um(Patient, { _id: doc.pacienteId, clinicaId }, 'name');
   const externo = Boolean(doc.solicitanteExternoId);
-  const fonte = externo
-    ? (await ler.um(SolicitanteExternoTiss, { _id: doc.solicitanteExternoId, clinicaId }, 'dados'))?.dados
-    : doc.solicitanteId && credenciaisDoMembro(await ler.um(User, { _id: doc.solicitanteId, clinicaId }, camposProfissional));
-  const cadastro = { ...fonte, ...doc.solicitante };
+  const cadastro = await dadosSolicitanteDaAutorizacao(clinicaId, doc, ler.um);
   const contratado = externo && doc.contratadoSolicitante;
   if (externo) {
     if (contratado?.proprio) {
@@ -223,7 +229,7 @@ async function prepararAutorizacao({ doc, entrada, estado, emitidas, sessoesIds,
       if (!valido) pendencia('TISS_SOLICITANTE_EXTERNO_INCOMPLETO', campo);
     }
   } else {
-    dados.cboSolicitante = doc.solicitante?.cbo ?? dados.cboSolicitante ?? cadastro.cbo;
+    dados.cboSolicitante = cadastro.cbo ?? dados.cboSolicitante;
   }
   if (dados.cboSolicitante === '999999' && !(externo && !cadastro.cbo && doc.motivoCboDesconhecido)) {
     pendencia('TISS_CBO_INCOMPATIVEL', 'cboSolicitante');
@@ -244,6 +250,7 @@ async function prepararAutorizacao({ doc, entrada, estado, emitidas, sessoesIds,
     if (!selecionadas.has(id)) pendencia('TISS_LINHA_FORA_DA_SELECAO', 'linhas', id);
   }
   const grupos = new Map();
+  const executantes = new Set(sessoesIds.map(id => estado.sessoes.get(id)?.realizacao?.origemAssistencial?.executanteId).filter(Boolean));
   for (const id of sessoesIds) {
     const sessao = estado.sessoes.get(id);
     if (!sessao) {
@@ -255,7 +262,7 @@ async function prepararAutorizacao({ doc, entrada, estado, emitidas, sessoesIds,
       continue;
     }
     const linha = await prepararItem({
-      doc, sessao, dados, complemento: complementos.get(id), clinicaId, dia, ler, sessaoMongo,
+      doc, sessao, dados, complemento: complementos.get(id), clinicaId, dia, ler, sessaoMongo, identificarExecutante: executantes.size > 1,
       pendencia: (code, campo) => pendencia(code, campo, id)
     });
     if (!linha || !paciente || !solicitante) continue;

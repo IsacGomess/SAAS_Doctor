@@ -42,7 +42,6 @@ function DetalheContrato({ alvo, fechar, atualizar }) {
     {dados && <>
       <dl className="tiss-fatos">
         <div><dt>Revisão</dt><dd>{dados.versao} · {estadoContrato[dados.estado]}</dd></div>
-        <div><dt>Código interno</dt><dd className="tiss-texto-quebrar">{dados.codigo}</dd></div>
         <div><dt>Credenciamento</dt><dd>{dados.codigoPrestador ?? 'Pendente'}</dd></div>
         <div><dt>Vigência declarada</dt><dd>{dataBR(dados.vigenciaDeclarada.inicio)} a {dataBR(dados.vigenciaDeclarada.fim)}</dd></div>
         <div><dt>Alteração registrada em</dt><dd>{momentoBR(dados.criadoEm)}</dd></div>

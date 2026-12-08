@@ -4,7 +4,7 @@ const { validateOrigin, doubleCsrfProtection } = require('../../middlewares/csrf
 const { codigoTuss22 } = require('./tiss.models.js');
 const { MAX_SESSOES_AUTORIZADAS, procedimentosValidos } = require('./tiss.autorizacao.model.js');
 const { id, codigo, requestId, dia, pagina, validar, leitura, escrita } = require('./tiss.http.js');
-const { listarAutorizacoes, listarFilaFaturamento, consultarAutorizacao, criarAutorizacao, registrarSessao,
+const { listarAutorizacoes, listarFilaFaturamento, consultarAutorizacao, criarAutorizacao, revisarAutorizacao, registrarSessao,
   registrarSessaoAssistencial } = require('./tiss.autorizacao.service.js');
 const contextoFila = require('./tiss.fila.contexto.js');
 
@@ -42,6 +42,13 @@ const registro = z.strictObject({ referencia, requestId });
 const filtroAutorizacoes = pagina.extend({ pacienteId: id.optional(), data: dia.optional() });
 const filtroFila = pagina.extend({ pacienteId: id.optional(), visao: z.literal('faturamento'), contexto: z.literal('1').optional() });
 const consulta = z.strictObject({ data: dia.optional() });
+const revisaoAutorizacao = z.strictObject({
+  expectedRevision: z.number().int().nonnegative(), requestId, vigencia,
+  procedimentos: z.array(z.strictObject({ codigoTuss: tuss, quantidadeAutorizada: z.number().int().min(1).max(MAX_SESSOES_AUTORIZADAS) }))
+    .min(1).max(MAX_SESSOES_AUTORIZADAS).refine(procedimentosValidos),
+  ajusteSolicitante: dadosExternos.partial().optional(),
+  motivoCboDesconhecido: texto(240).nullable()
+});
 
 function criarRotasAutorizacao(exigirAutorizacoes, exigirEmissao) {
   const routes = express.Router();
@@ -81,6 +88,9 @@ function criarRotasAutorizacao(exigirAutorizacoes, exigirEmissao) {
   });
   routes.get('/:id', async (req, res) => {
     leitura(res, await consultarAutorizacao(req.tiss.clinicaId, validar(id, req.params.id), validar(consulta, req.query)));
+  });
+  routes.patch('/:id', proteger, async (req, res) => {
+    leitura(res, await revisarAutorizacao(req.tiss, validar(id, req.params.id), validar(revisaoAutorizacao, req.body)));
   });
   routes.post('/:id/sessoes', proteger, async (req, res) => {
     escrita(res, await registrarSessao(req.tiss, validar(id, req.params.id), 'realizacao', validar(realizacao, req.body)));

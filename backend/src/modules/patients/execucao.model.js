@@ -21,6 +21,9 @@ const schema = new Schema({
   dataRealizacao: { type: String, required: true },
   assinadaEm: { type: Date, required() { return !this.confirmadaPor; } },
   confirmadaPor: { type: Schema.Types.ObjectId, ref: 'User', immutable: true },
+  credencialExecutante: { type: new Schema({
+    name: String, conselhoProfissional: String, conselhoUf: String, numeroRegistroProfissional: String, cboTiss: String
+  }, { _id: false, strict: 'throw' }), immutable: true },
   statusAgendaAnterior: { type: String, enum: ['agendado', 'confirmado', 'atendido'], immutable: true },
   confirmadaEm: { type: Date, required: true, default: Date.now },
   estorno: { type: new Schema({

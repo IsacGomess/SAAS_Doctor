@@ -58,7 +58,7 @@ function ResumoPrevia({ previa, guias, abrirGuia }) {
     </div>}
     {lotes.length > 0 && <><h3>Remessas previstas</h3><ul className="tiss-lista-lotes">
       {lotes.map((lote, indice) => <li key={indice} className="tiss-lote">
-        <div><strong>{lote.codigoContrato} · {lote.formato.toUpperCase()}</strong>
+        <div><strong>Operadora ANS {lote.registroAns} · {lote.formato.toUpperCase()}</strong>
           <small>{lote.competencias.map(competenciaBR).join(' · ')} · {lote.quantidadeGuias} guias</small></div>
         <strong className="tiss-valor">{valorBR(lote.valorCentavos)}</strong>
       </li>)}
@@ -299,7 +299,7 @@ export function FilaTiss({ podeBaixar, podeComprovar, abrirLotes, abrirContrato 
               alternar={() => alterarSelecao([guia], !marcado)} /></div>
             <div role="cell" className="tiss-paciente"><strong>{guia.pacienteNome ?? 'Paciente indisponível'}</strong>
               <small>{guia.dispensada ? 'Dispensa contratual' : `Guia ${guia.numeroGuia}`}</small></div>
-            <div role="cell" className="tiss-convenio">{guia.operadoraNome ?? 'Convênio indisponível'}<small>{guia.codigoContrato}</small></div>
+            <div role="cell" className="tiss-convenio">{guia.operadoraNome ?? 'Convênio indisponível'}{guia.contratoNome && <small>{guia.contratoNome}</small>}</div>
             <div role="cell" className="tiss-profissional">{nomes.join(' · ') || '—'}</div>
             <div role="cell" className="tiss-competencia">{meses.map(competenciaBR).join(' · ')}</div>
             <div role="cell" className="tiss-qtd"><strong>{guia.sessoes.length}</strong><span> {guia.sessoes.length === 1 ? 'sessão' : 'sessões'}</span></div>
@@ -334,6 +334,21 @@ export function FilaTiss({ podeBaixar, podeComprovar, abrirLotes, abrirContrato 
       problemas={conferidas.get(guiaAberta.id) ?? []} selecionadas={selecao.get(guiaAberta.id)}
       profissionais={profissionais} podeComprovar={podeComprovar} pendencias={sessao => pendencias(guiaAberta, sessao)}
       alternar={(sessao, marcada) => alterarSelecao([{ id: guiaAberta.id, sessoes: [sessao] }], !marcada, () => !sessao.pendencias.length)}
+      aoRevisarAutorizacao={async (_resultado, complemento) => {
+        invalidarPrevia();
+        const id = guiaAberta.id;
+        const ids = selecao.get(id) ?? new Set(guiaAberta.sessoes.map(sessao => sessao.id));
+        setOperacao('revalidando');
+        try {
+          const dados = await preverLotes(criarSelecao(new Map([[id, ids]]), { [id]: complemento }));
+          setConferidas(atual => new Map(atual).set(id, dados.pendencias));
+          return { tom: 'sucesso', texto: 'Autorização revisada e pendências revalidadas.' };
+        } catch (falha) {
+          return { tom: 'erro', texto: erroTiss(falha, 'Autorização salva. Revise o lote novamente para atualizar as pendências.') };
+        } finally {
+          setOperacao('');
+        }
+      }}
       confirmarComprovante={id => {
         setComprovadas(atual => new Set([...atual, id]));
         limparPendencias([guiaAberta.id]);

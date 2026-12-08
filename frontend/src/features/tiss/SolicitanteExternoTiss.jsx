@@ -4,7 +4,8 @@ import { ErroAcao, ErroCampo } from './ErrosFormulario';
 import { erroTiss } from './selecaoTiss';
 import { useGravacaoTiss } from './operacaoTiss';
 import { useConsultaTiss } from './useConsultaTiss';
-import { completarSolicitanteExterno, consultarSolicitantesExternos, criarCadastro, pesquisarCbos } from './tissApi';
+import { completarSolicitanteExterno, consultarSolicitantesExternos, criarCadastro } from './tissApi';
+import { BuscaCboTiss } from './BuscaCboTiss';
 
 const conselhos = 'CRESS COREN CRF CREFONO CREFITO CRM CRN CRO CRP CRBIO CRBM CREF CRMV CRTR OUTROS'.split(' ');
 const estados = 'AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PE PI PR RJ RN RO RR RS SC SE SP TO EX'.split(' ');
@@ -14,23 +15,17 @@ const campos = [['nome', 'Nome completo do solicitante', 70], ['conselho', 'Cons
 export function SolicitanteExternoTiss({ data, selecionado, selecionar, validacao }) {
   const [busca, setBusca] = useState('');
   const [q, setQ] = useState('');
-  const [buscaCbo, setBuscaCbo] = useState('');
-  const [qCbo, setQCbo] = useState('');
   const [edicao, setEdicao] = useState(null);
   const [falhas, setFalhas] = useState({});
   const { gravar, ocupado, erro } = useGravacaoTiss();
   const carregar = useCallback(signal => consultarSolicitantesExternos(q, signal), [q]);
-  const carregarCbo = useCallback(signal => pesquisarCbos(qCbo, data, signal), [qCbo, data]);
   const lista = useConsultaTiss(carregar);
-  const cbos = useConsultaTiss(carregarCbo, Boolean(qCbo && data));
   const opcoes = lista.dados?.itens ?? [];
   const itens = selecionado && !opcoes.some(item => item.id === selecionado.id) ? [selecionado, ...opcoes] : opcoes;
 
   function abrirEdicao(registro = {}) {
     setEdicao(registro);
     setFalhas({});
-    setBuscaCbo('');
-    setQCbo('');
   }
 
   async function salvar() {
@@ -87,18 +82,8 @@ export function SolicitanteExternoTiss({ data, selecionado, selecionar, validaca
             onChange={evento => { setEdicao({ ...edicao, [chave]: evento.target.value }); setFalhas({ ...falhas, [chave]: undefined }); }} />}
         {falhas[chave] && <small className="tiss-entrada-erro">{falhas[chave]}</small>}
       </label>)}
-      {!(edicao.id && selecionado?.cbo) && <>
-        <label className="tiss-campo">Buscar CBO por nome ou código<input value={buscaCbo} maxLength={70}
-          onChange={evento => setBuscaCbo(evento.target.value)} /></label>
-        <button type="button" className="tiss-acao" onClick={() => setQCbo(buscaCbo.trim())}>Buscar CBO</button>
-        {cbos.dados && <label className="tiss-campo">Ocupação TUSS<select value={edicao.cbo ?? ''}
-          onChange={evento => setEdicao({ ...edicao, cbo: evento.target.value })}>
-          <option value="">Não informado</option>
-          {edicao.cbo && !cbos.dados.itens.some(item => item.codigo === edicao.cbo) && <option>{edicao.cbo}</option>}
-          {cbos.dados.itens.map(item => <option key={item.codigo} value={item.codigo}>{item.codigo} · {item.nome}</option>)}
-        </select></label>}
-        {cbos.erro && <ErroAcao mensagem={erroTiss(cbos.erro, 'Não foi possível consultar a tabela 24.')} />}
-      </>}
+      {!(edicao.id && selecionado?.cbo) && <BuscaCboTiss key={edicao.id ?? 'novo'} data={data} valor={edicao.cbo}
+        selecionar={cbo => setEdicao({ ...edicao, cbo })} ocupado={ocupado} />}
       {edicao.cbo && <small>CBO selecionado: {edicao.cbo}</small>}
       <div className="tiss-campo-largo">
         <ErroAcao mensagem={erro || Object.values(falhas).find(Boolean)} />

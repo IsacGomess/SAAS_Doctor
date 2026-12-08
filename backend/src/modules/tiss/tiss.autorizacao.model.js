@@ -77,7 +77,8 @@ const schema = new Schema({
   solicitanteId: { ...objetoId('User'), required() { return !this.solicitanteExternoId; } },
   solicitanteExternoId: { ...objetoId('SolicitanteExternoTiss'), required: false, immutable: true },
   solicitante: { type: credencialSolicitante, immutable: true },
-  motivoCboDesconhecido: { type: String, maxlength: 240, immutable: true },
+  ajusteSolicitante: { type: credencialSolicitante },
+  motivoCboDesconhecido: { type: String, maxlength: 240 },
   contratadoSolicitante: { type: new Schema({
     proprio: Boolean, codigo: String, codigoNaoInformado: Boolean, nome: String
   }, subdoc), immutable: true },
@@ -96,6 +97,10 @@ const schema = new Schema({
   procedimentos: { type: [procedimento], required: true, validate: procedimentosValidos },
   auditoria: { type: auditoria, required: true, select: false },
   revisao: { type: Number, required: true, default: 0, min: 0, validate: Number.isSafeInteger },
+  revisoesCadastro: { type: [new Schema({
+    auditoria: { type: auditoria, required: true }, vigencia, procedimentos: [procedimento],
+    ajusteSolicitante: { type: credencialSolicitante }, motivoCboDesconhecido: String
+  }, subdoc)], select: false, default: undefined },
   eventos: { type: [evento], select: false },
   emissoes: { type: [new Schema({
     sessaoId: { type: Schema.Types.ObjectId, required: true },

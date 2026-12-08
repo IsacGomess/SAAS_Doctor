@@ -9,6 +9,7 @@ import { useConsultaTiss } from './useConsultaTiss';
 import { useErrosFormulario } from './useErrosFormulario';
 import { ErroAcao, ErroCampo } from './ErrosFormulario';
 import { SolicitanteExternoTiss } from './SolicitanteExternoTiss';
+import { RevisarAutorizacaoTiss } from './RevisarAutorizacaoTiss';
 import './FaturamentoTiss.css';
 
 function CarteiraBeneficiario({ pacienteId, cobertura }) {
@@ -80,12 +81,11 @@ function CoberturaForm({ pacienteId, cobertura, convenios, contratoAtual, salvar
       {(contratoFixo || elegiveis.length === 1) && <div className="tiss-campo">
         <strong>Contrato</strong>
         <span>{contratoAtual?.nome || elegiveis[0]?.nome || 'Contrato cadastrado'}</span>
-        <small className="tiss-muted tiss-texto-quebrar">{codigoContrato}</small>
       </div>}
       {elegiveis.length > 1 && <label className="tiss-campo">Contrato<select value={contratoEscolhido} required
         onChange={e => setContratoEscolhido(e.target.value)} {...validacao.campo('contrato')}>
         <option value="">Selecione o contrato</option>
-        {elegiveis.map(item => <option value={item.codigo} key={item.codigo}>{item.nome || 'Contrato ' + item.codigo}</option>)}
+        {elegiveis.map((item, indice) => <option value={item.codigo} key={item.codigo}>{item.nome || 'Contrato elegível ' + (indice + 1)}</option>)}
       </select><ErroCampo validacao={validacao} campo="contrato" /></label>}
       <label className="tiss-campo">Carteira do beneficiário<input name="carteira" required={!cobertura} maxLength={20}
         autoComplete="off" placeholder={cobertura ? 'Em branco mantém a carteira atual' : undefined} {...validacao.campo('carteira')} />
@@ -320,7 +320,12 @@ export function CadastrosPacienteTiss({ paciente, capacidades, fechar }) {
         {autorizacoes.dados?.length === 0 && <p>Nenhuma autorização cadastrada.</p>}
         <ul className="tiss-lista-registros">{autorizacoes.dados?.map(item => <li key={item.id}>
           <div><strong>Guia {item.numeroGuia}</strong><small>{item.solicitanteNome ? item.solicitanteNome + ' · ' : ''}{item.contagem.disponiveis} sessões disponíveis · {item.vigenteNaData ? 'Vigente' : 'Fora da vigência'}</small></div>
+          {!edicao && <button className="tiss-link" type="button" onClick={() => setEdicao({ tipo: 'revisar-autorizacao', item })}>Ver detalhes</button>}
         </li>)}</ul>
+        {edicao?.tipo === 'revisar-autorizacao' && <>
+          <RevisarAutorizacaoTiss id={edicao.item.id} concluir={() => { autorizacoes.recarregar(); setMensagem('Autorização revisada.'); }} />
+          <button type="button" className="tiss-link mt-2" onClick={() => setEdicao(null)}>Fechar detalhes</button>
+        </>}
         {edicao?.tipo === 'autorizacao' && <AutorizacaoForm pacienteId={paciente._id} cancelar={() => setEdicao(null)}
           salvar={() => concluir(autorizacoes, 'Autorização registrada.')} />}
       </section>}

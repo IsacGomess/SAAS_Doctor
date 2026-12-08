@@ -929,6 +929,46 @@ function prepararAutorizacoes(t) {
   return { ...config, docs, solicitante, update };
 }
 
+test('revisão da autorização preserva saldo consumido, origem histórica e marca de emissão', async t => {
+  const { docs } = prepararAutorizacoes(t);
+  const app = makeApp();
+  const criada = await gravar(app, AUTORIZACOES, { ...autorizacao, procedimentos: [
+    { codigoTuss: CODIGO_TUSS, quantidadeAutorizada: 10 }
+  ] });
+  assert.equal(criada.status, 201);
+  const url = AUTORIZACOES + '/' + criada.body.data.id;
+  for (const n of [71, 72]) {
+    assert.equal((await gravar(app, url + '/sessoes', { ...sessaoRealizada, referencia: 'sim:' + n, requestId: solicitacao(n) })).status, 201);
+  }
+  const doc = docs[0];
+  doc.emissoes = [{ sessaoId: doc.eventos[0].sessaoId, emissaoId: ATOR, numeroGuia: 'SIM' }];
+  const anteriores = JSON.stringify({ eventos: doc.eventos, emissoes: doc.emissoes, solicitante: doc.solicitante });
+  AutorizacaoTiss.updateOne.mock.mockImplementation(async (filtro, update) => {
+    if (!atende(doc, filtro)) return { modifiedCount: 0 };
+    Object.assign(doc, update.$set);
+    doc.revisao += update.$inc.revisao;
+    doc.revisoesCadastro = [...(doc.revisoesCadastro ?? []), update.$push.revisoesCadastro];
+    return { modifiedCount: 1 };
+  });
+  const entrada = { expectedRevision: doc.revisao, vigencia: autorizacao.vigencia, requestId: solicitacao(73),
+    procedimentos: [{ codigoTuss: CODIGO_TUSS, quantidadeAutorizada: 11 }], ajusteSolicitante: { cbo: '223605' }, motivoCboDesconhecido: null };
+  const editar = (body, headers = { ...session(), origin: ORIGIN }) => request(app, url, { method: 'PATCH', body, headers });
+  assert.equal((await editar(entrada, { ...session({ csrf: false }), origin: ORIGIN })).status, 403);
+  assert.equal((await editar({ ...entrada, vigencia: { ...entrada.vigencia, fim: '2026-11-24' } })).body.code, 'TISS_REVISAO_VIGENCIA_INVALIDA');
+  assert.equal((await editar({ ...entrada, procedimentos: [{ codigoTuss: CODIGO_TUSS, quantidadeAutorizada: 1 }] })).body.code, 'TISS_REVISAO_SESSOES_INVALIDA');
+  const resposta = await editar(entrada);
+  assert.equal(resposta.status, 200);
+  assert.equal(resposta.body.data.solicitante.cbo, '223605');
+  assert.equal(resposta.body.data.contagem.disponiveis, 9);
+  assert.equal(resposta.body.data.contagem.faturadas, 1);
+  assert.equal((await editar(entrada)).status, 200);
+  assert.equal((await editar({ ...entrada, requestId: solicitacao(74) })).status, 409);
+  assert.equal(doc.revisoesCadastro.length, 1);
+  assert.equal(JSON.stringify({ eventos: doc.eventos, emissoes: doc.emissoes, solicitante: doc.solicitante }), anteriores);
+  User.findById.mock.mockImplementation(() => ({ select: async () => ({ _id: ATOR, clinicaId: CLINICA_B, isActive: true, tokenVersion: 1 }) }));
+  assert.equal((await editar(entrada)).status, 404);
+});
+
 test('autorização valida escopo, catálogo e credenciamento e deduplica a guia', { timeout: 4000 }, async t => {
   const { docs, solicitante: consultaSolicitante } = prepararAutorizacoes(t);
   const app = makeApp();

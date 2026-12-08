@@ -35,7 +35,7 @@ export function LotesArquivados({ emissao, podeBaixar }) {
     {emissao.lotes.map(lote => <li key={lote.numero} className="tiss-lote">
       <div>
         <strong className="tiss-numero">Lote {lote.numero}</strong>
-        <small>{lote.codigoContrato} · ANS {lote.registroAns} · TISS {lote.comunicacao}</small>
+        <small>Operadora ANS {lote.registroAns} · TISS {lote.comunicacao}</small>
         <small>{lote.competencias.map(competenciaBR).join(' · ')} · {lote.quantidadeGuias} guias</small>
       </div>
       <strong className="tiss-valor">{valorBR(lote.valorCentavos)}</strong>

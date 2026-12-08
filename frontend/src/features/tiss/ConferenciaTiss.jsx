@@ -4,12 +4,13 @@ import { comprovarSessao } from './tissApi';
 import { dataBR, descreverPendencia, erroTiss } from './selecaoTiss';
 import { Aviso, Drawer, Icone } from './PainelTiss';
 import { ErroAcao } from './ErrosFormulario';
+import { RevisarAutorizacaoTiss } from './RevisarAutorizacaoTiss';
+import { BuscaCboTiss } from './BuscaCboTiss';
 
 const simNao = [['S', 'Sim'], ['N', 'Não']];
 const booleano = [['true', 'Sim'], ['false', 'Não']];
 const campos = [
   ['atendimentoRN', 'Atendimento a recém-nascido', { opcoes: simNao }],
-  ['cboSolicitante', 'CBO do solicitante', { maxLength: 6, pattern: '[0-9]{6}', inputMode: 'numeric' }],
   ['solicitanteDoContrato', 'Solicitante do próprio contrato', { opcoes: booleano, booleano: true }],
   ['dataSolicitacao', 'Data da solicitação', { type: 'date' }],
   ['caraterAtendimento', 'Caráter do atendimento', { opcoes: [['1', 'Eletivo'], ['2', 'Urgência ou emergência']] }],
@@ -61,6 +62,7 @@ function campoComErro(problemas, nome) {
 }
 
 Object.assign(rotulos, {
+  cboSolicitante: 'CBO do solicitante',
   nomeSolicitante: 'Nome do profissional solicitante', conselhoSolicitante: 'Conselho do solicitante',
   registroSolicitante: 'Registro do solicitante', ufSolicitante: 'UF do solicitante'
 });
@@ -88,12 +90,13 @@ export function Campo({ definicao, valor, mudar, problema }) {
   </div>;
 }
 
-function CamposGuia({ dados, mudar, problemas = [] }) {
+function CamposGuia({ dados, mudar, problemas = [], compartilhados = false }) {
   const renderizar = definicao => <Campo key={definicao[0]} definicao={definicao} valor={dados[definicao[0]]}
     mudar={mudar} problema={campoComErro(problemas, definicao[0])} />;
   return <>
     <div className="tiss-grade-form">
       {campos.map(renderizar)}
+      {compartilhados && renderizar(['cboSolicitante', 'CBO do solicitante', { maxLength: 6, pattern: '[0-9]{6}', inputMode: 'numeric' }])}
       {dados.solicitanteDoContrato === false && condicionais.prestador.map(renderizar)}
       {dados.tipoAtendimento === '04' && condicionais.consulta.map(renderizar)}
     </div>
@@ -168,11 +171,11 @@ function Comprovante({ guia, sessao, salvar }) {
   </form>;
 }
 
-function CamposSessao({ sessao, valor, mudar, profissionais }) {
+function CamposSessao({ sessao, valor, mudar, profissionais, exigeExecutante }) {
   const equipe = valor.equipe ?? [];
   const atualizarEquipe = (indice, campo, entrada) => mudar('equipe', equipe.map((membro, i) =>
     i === indice ? { ...membro, [campo]: entrada } : membro));
-  return <details className="tiss-detalhes-form">
+  return <details className="tiss-detalhes-form" open={exigeExecutante || undefined}>
     <summary>Complementos da sessão de {dataBR(sessao.dataRealizacao)} · TUSS {sessao.codigoTuss}</summary>
     {sessao.origem === 'assistencial' && <p className="tiss-muted">
       Horários da evolução{sessao.horaInicial && sessao.horaFinal ? ` · ${sessao.horaInicial} a ${sessao.horaFinal}` : ' · indisponíveis na origem'}
@@ -188,23 +191,29 @@ function CamposSessao({ sessao, valor, mudar, profissionais }) {
           valor={membro.profissionalId} mudar={(campo, entrada) => atualizarEquipe(indice, campo, entrada)} />
         <Campo definicao={['codigoPrestador', 'Credenciamento', { maxLength: 14, required: true }]}
           valor={membro.codigoPrestador} mudar={(campo, entrada) => atualizarEquipe(indice, campo, entrada)} />
-        <Campo definicao={['cbo', 'CBO da equipe', { maxLength: 6, pattern: '[0-9]{6}', required: true }]}
+        <Campo definicao={['cbo', 'CBO da equipe (quando ausente no cadastro)', { maxLength: 6, pattern: '[0-9]{6}' }]}
           valor={membro.cbo} mudar={(campo, entrada) => atualizarEquipe(indice, campo, entrada)} />
         <Campo definicao={['grauPart', 'Grau de participação', { opcoes: graus.map((grau, i) => [String(i).padStart(2, '0'), grau]) }]}
           valor={membro.grauPart} mudar={(campo, entrada) => atualizarEquipe(indice, campo, entrada)} />
       </div>
       <button type="button" className="tiss-link" onClick={() => mudar('equipe', equipe.filter((_, i) => i !== indice))}>Remover profissional</button>
     </fieldset>)}
+    {sessao.executanteId && !equipe.some(item => item.profissionalId === sessao.executanteId) &&
+      <button type="button" className="tiss-link me-2" disabled={equipe.length >= 20}
+        onClick={() => mudar('equipe', [...equipe, { profissionalId: sessao.executanteId }])}>Identificar executante da sessão</button>}
     <button type="button" className="tiss-link" disabled={!profissionais.length || equipe.length >= 20}
       onClick={() => mudar('equipe', [...equipe, {}])}><Icone nome="plus-circle" /> Adicionar profissional à equipe</button>
   </details>;
 }
 
 export function EditarGuia({ guia, complemento, problemas, selecionadas, podeComprovar, profissionais,
-  pendencias, alternar, confirmarComprovante, salvar, fechar, abrirContrato }) {
+  pendencias, alternar, confirmarComprovante, salvar, fechar, abrirContrato, aoRevisarAutorizacao }) {
   const [dados, setDados] = useState(complemento?.dados ?? {});
   const [linhas, setLinhas] = useState(complemento?.linhas ?? {});
   const [erro, setErro] = useState('');
+  const [verAutorizacao, setVerAutorizacao] = useState(false);
+  const [noticiaRevisao, setNoticiaRevisao] = useState(null);
+  const [solicitanteRevisado, setSolicitanteRevisado] = useState(null);
   const idForm = useId();
   const muitosDados = problemas.length > 0;
 
@@ -233,9 +242,19 @@ export function EditarGuia({ guia, complemento, problemas, selecionadas, podeCom
       <button form={idForm} className="tiss-acao tiss-primaria">Salvar dados da guia</button></>}>
     <dl className="tiss-fatos">
       <div><dt>Convênio</dt><dd>{guia.operadoraNome ?? 'Indisponível'}</dd></div>
-      <div><dt>Solicitante</dt><dd>{guia.solicitanteNome ?? 'Indisponível'}</dd></div>
-      <div><dt>Contrato</dt><dd>{abrirContrato ? <button type="button" className="tiss-link" onClick={abrirContrato}>{guia.codigoContrato}</button> : guia.codigoContrato}</dd></div>
+      <div><dt>Solicitante</dt><dd>{solicitanteRevisado ?? guia.solicitanteNome ?? 'Indisponível'}</dd></div>
+      <div><dt>Contrato</dt><dd>{abrirContrato ? <button type="button" className="tiss-link" onClick={abrirContrato}>{guia.contratoNome || 'Abrir contrato do convênio'}</button> : guia.contratoNome || 'Contrato do convênio'}</dd></div>
     </dl>
+    {podeComprovar && !guia.dispensada && <div className="mb-3">
+      <button type="button" className="tiss-link" onClick={() => setVerAutorizacao(!verAutorizacao)}>
+        {verAutorizacao ? 'Ocultar autorização e solicitante' : 'Ver autorização e solicitante'}
+      </button>
+      {noticiaRevisao && <Aviso tom={noticiaRevisao.tom}>{noticiaRevisao.texto}</Aviso>}
+      {verAutorizacao && <RevisarAutorizacaoTiss id={guia.id} concluir={async resultado => {
+        setSolicitanteRevisado(resultado.solicitante?.nome);
+        setNoticiaRevisao(await aoRevisarAutorizacao(resultado, { dados: dadosDaGuia(dados), linhas: complemento?.linhas ?? {} }));
+      }} />}
+    </div>}
     {muitosDados && <Aviso tom="erro"><strong>Pendências impeditivas</strong><Pendencias itens={problemas} sessoes={guia.sessoes} /></Aviso>}
     {problemas.some(item => ['cobertura', 'carteira'].includes(item.campo)) &&
       <Link className="tiss-link" to="/dashboard/patients" state={{ pacienteTiss: { _id: guia.pacienteId, name: guia.pacienteNome } }}>
@@ -266,8 +285,15 @@ export function EditarGuia({ guia, complemento, problemas, selecionadas, podeCom
     </Link>}
     <form id={idForm} onSubmit={gravar}>
       <h3>Dados da guia SP/SADT</h3>
+      <p className="small tiss-muted">Selecione o tipo de atendimento conforme o serviço realizado.</p>
       <CamposGuia dados={dados} mudar={(campo, valor) => setDados(atual => ({ ...atual, [campo]: valor }))} problemas={problemas} />
+      {guia.dispensada && podeComprovar && <details className="tiss-detalhes-form">
+        <summary>CBO do solicitante</summary>
+        <BuscaCboTiss data={dados.dataSolicitacao || guia.sessoes[0]?.dataRealizacao} valor={dados.cboSolicitante}
+          selecionar={cbo => setDados(atual => ({ ...atual, cboSolicitante: cbo }))} />
+      </details>}
       {guia.sessoes.map(sessao => <CamposSessao key={sessao.id} sessao={sessao} valor={linhas[sessao.id] ?? {}}
+        exigeExecutante={problemas.some(item => item.sessaoId === sessao.id && item.code === 'TISS_EXECUTANTE_NA_EQUIPE')}
         profissionais={profissionais} mudar={(campo, valor) => setLinhas(atual => ({ ...atual,
           [sessao.id]: { ...atual[sessao.id], [campo]: valor }
         }))} />)}
@@ -283,7 +309,7 @@ export function DadosEmComum({ quantidade, fechar, aplicar }) {
       <button className="tiss-acao tiss-primaria" form={idForm}>Aplicar aos selecionados</button></>}>
     <p>Preencha apenas os dados que se aplicam a todas as autorizações selecionadas. Os campos já preenchidos em cada guia serão preservados.</p>
     <form id={idForm} onSubmit={evento => { evento.preventDefault(); aplicar(dadosDaGuia(dados)); }}>
-      <CamposGuia dados={dados} mudar={(campo, valor) => setDados(atual => ({ ...atual, [campo]: valor }))} />
+      <CamposGuia compartilhados dados={dados} mudar={(campo, valor) => setDados(atual => ({ ...atual, [campo]: valor }))} />
     </form>
   </Drawer>;
 }

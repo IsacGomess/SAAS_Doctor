@@ -89,6 +89,17 @@ function preparar(t) {
   return { autorizacao, contrato };
 }
 
+test('prévia prioriza o CBO real do solicitante interno sobre um complemento avulso', async t => {
+  const { autorizacao } = preparar(t);
+  User.findOne.mock.mockImplementation(() => consulta(() => ({
+    name: 'Profissional sintética', conselhoProfissional: 'CREFITO', conselhoUf: 'PE',
+    numeroRegistroProfissional: '00001', cboTiss: '223605'
+  })));
+  autorizacao.solicitante = { nome: 'Nome preservado' };
+  const plano = await prepararGuias(contexto, [{ ...selecao[0], dados: { ...dados, cboSolicitante: '225125' } }], agora);
+  assert.equal(plano.guias[0].solicitante.cbo, '223605');
+});
+
 test('prévia agrupa sessões de competências diferentes conforme a revisão e valida regras de série', async t => {
   const { autorizacao, contrato } = preparar(t);
   let plano = await prepararGuias(contexto, selecao, agora);
@@ -225,6 +236,51 @@ function persistenciaEmissao(t, autorizacao) {
 }
 
 const pacote = process.env.TISS_TEST_XSD_ZIP;
+test('dez sessões da mesma autorização preservam cinco execuções por profissional na mesma guia', async t => {
+  const { autorizacao } = preparar(t);
+  autorizacao.procedimentos[0].quantidadeAutorizada = 10;
+  const execucoes = new Map();
+  const linhas = [];
+  autorizacao.eventos = Array.from({ length: 10 }, (_, i) => {
+    const origem = {
+      execucaoId: id(100 + i), itemId: id(200 + i), agendamentoId: id(300 + i), executanteId: i < 5 ? id(4) : id(5),
+      confirmadaPor: id(2), confirmadaEm: agora, horaInicial: '08:00:00', horaFinal: '08:30:00'
+    };
+    execucoes.set(origem.execucaoId, {
+      _id: origem.execucaoId, ...origem, pacienteId: autorizacao.pacienteId, modalidade: 'convenio',
+      credencialExecutante: { name: i < 5 ? 'Executante Alfa' : 'Executante Beta',
+        numeroRegistroProfissional: i < 5 ? '10000' : '20000' },
+      dataRealizacao: '2026-10-17', itens: [{ ...origem, _id: origem.itemId, codigoTuss }]
+    });
+    const sessaoId = id(400 + i);
+    linhas.push({ sessaoId, equipe: [{ profissionalId: origem.executanteId, codigoPrestador: '000007', grauPart: '12' }] });
+    return { tipo: 'realizacao', sessaoId, codigoTuss, dataRealizacao: '2026-10-17', referencia: 'sim:' + i,
+      origemAssistencial: origem, auditoria: { atorId: id(2), registradoEm: agora } };
+  });
+  t.mock.method(ExecucaoAssistencial, 'findOne', filtro => consulta(() => execucoes.get(filtro._id)));
+  User.findOne.mock.mockImplementation(() => consulta(() => ({
+    name: 'Nome após revisão cadastral', cboTiss: '223605', conselhoProfissional: 'CREFITO',
+    conselhoUf: 'PE', numeroRegistroProfissional: '30000'
+  })));
+  const incompleto = await prepararGuias(contexto, selecao, agora);
+  assert.equal(incompleto.pendencias.filter(item => item.code === 'TISS_EXECUTANTE_NA_EQUIPE').length, 10);
+  const plano = await prepararGuias(contexto, [{ ...selecao[0], linhas }], agora);
+  assert.deepEqual(plano.pendencias, []);
+  assert.equal(plano.guias.length, 1);
+  assert.equal(plano.guias[0].itens.length, 10);
+  const [lote] = dividirLotes(plano.guias, dataHoraEmissao(agora), 1);
+  const xml = lote.xml.toString('latin1');
+  for (const nome of ['Executante Alfa', 'Executante Beta']) assert.equal(xml.split(`<ans:nomeProf>${nome}</ans:nomeProf>`).length - 1, 5);
+  for (const registro of ['10000', '20000']) assert.equal(xml.split(`<ans:numeroConselhoProfissional>${registro}</ans:numeroConselhoProfissional>`).length - 1, 5);
+  if (pacote) {
+    const pasta = await mkdtemp(join(tmpdir(), 'med1-tiss-xsd-executantes-'));
+    t.after(() => rm(pasta, { recursive: true, force: true }));
+    const esquema = join(pasta, 'schema');
+    execFileSync('python3', [join(__dirname, '../scripts/preparar-xsd-tiss.py'), pacote, esquema]);
+    await validarXmls('04.03.00', [lote.xml], esquema);
+  }
+});
+
 test('execução da agenda entra no XML somente com a comprovação exigida e sem consultar evolução', async t => {
   const { autorizacao, contrato } = preparar(t);
   contrato.regras.exigirComprovacao = true;

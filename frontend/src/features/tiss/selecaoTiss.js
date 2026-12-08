@@ -95,6 +95,7 @@ const mensagens = {
   TISS_SOLICITANTE_EXTERNO_INCOMPLETO: 'Complete o dado no cadastro do solicitante externo em Convênios e autorizações do paciente.',
   TISS_CREDENCIAL_NECESSARIA: 'Confira conselho, número de registro, UF e CBO do profissional.',
   TISS_CBO_INCOMPATIVEL: 'Confira o CBO do profissional. O código deve ser aceito pela versão de comunicação do contrato.',
+  TISS_EXECUTANTE_NA_EQUIPE: 'Identifique o executante desta sessão e informe seu grau de participação.',
   TISS_PERFIL_PRESTADOR_INCOMPLETO: 'Confira faturadora, operadora e CNES da unidade.',
   TISS_AUTORIZACAO_NECESSARIA: 'A regra vigente exige autorização para este procedimento.',
   TISS_SESSAO_JA_COBRADA: 'A sessão já integra outra cobrança. Atualize a fila.',

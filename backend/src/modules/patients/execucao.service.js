@@ -6,6 +6,7 @@ const Clinica = require('../clinics/clinic.model.js');
 const indicesUnicosDisponiveis = require('../../shared/indices-unicos.js');
 const { ExecucaoAssistencial } = require('./execucao.model.js');
 const { diaDaAgenda, duracaoMinutos, interpretarDataAgendamento } = require('../appointments/appointment.horarios.js');
+const { numeroRegistroParaTiss } = require('../users/user.credenciais.js');
 
 const fuso = 'America/Recife';
 const calendario = new Intl.DateTimeFormat('en-CA', { timeZone: fuso, year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -41,6 +42,7 @@ function dadosExecucao(doc, detalhar = true) {
   if (!detalhar) return resumo;
   return {
     ...resumo, ...(doc.assinadaEm && { assinadaEm: doc.assinadaEm }),
+    ...(doc.credencialExecutante && { credencialExecutante: doc.credencialExecutante }),
     itens: doc.itens.map(item => ({
       id: String(item._id), tabela: '22', codigoTuss: item.codigoTuss,
       horaInicial: item.horaInicial ?? null, horaFinal: item.horaFinal ?? null
@@ -50,7 +52,7 @@ function dadosExecucao(doc, detalhar = true) {
 
 const idDaOrigem = origem => String(origem.execucaoId ?? origem.evolucaoId);
 
-async function registrarExecucaoDaAgenda(agenda, usuarioId, sessaoMongo, horarioRealizado) {
+async function registrarExecucaoDaAgenda(agenda, usuarioId, sessaoMongo, horarioRealizado, executante) {
   if (!await indicesUnicosDisponiveis(ExecucaoAssistencial)) {
     throw new ErroExecucao(503, 'EXECUCAO_INDICE_INDISPONIVEL', 'A confirmação está temporariamente indisponível.');
   }
@@ -62,10 +64,14 @@ async function registrarExecucaoDaAgenda(agenda, usuarioId, sessaoMongo, horario
   if (fim > agora || fim <= inicio || data !== diaDaAgenda(fim)) {
     throw new ErroExecucao(422, 'EXECUCAO_HORARIO_INCOMPATIVEL', 'Informe um intervalo já realizado no mesmo dia do atendimento.');
   }
+  const credencialExecutante = executante && Object.fromEntries(Object.entries({
+    name: executante.name, conselhoProfissional: executante.conselhoProfissional, conselhoUf: executante.conselhoUf,
+    numeroRegistroProfissional: numeroRegistroParaTiss(executante), cboTiss: executante.cboTiss
+  }).filter(([, valor]) => Boolean(valor)));
   const [doc] = await ExecucaoAssistencial.create([{
     clinicaId: agenda.clinicaId, pacienteId: agenda.patientId, executanteId: agenda.profissionalId,
     agendamentoId: agenda._id, modalidade: 'convenio', dataRealizacao: data,
-    confirmadaPor: usuarioId, confirmadaEm: agora, statusAgendaAnterior: agenda.status,
+    confirmadaPor: usuarioId, confirmadaEm: agora, statusAgendaAnterior: agenda.status, credencialExecutante,
     itens: [{ codigoTuss: agenda.convenio.codigoTuss, horaInicial: relogio.format(inicio), horaFinal: relogio.format(fim) }]
   }], { session: sessaoMongo });
   return dadosExecucao(doc);

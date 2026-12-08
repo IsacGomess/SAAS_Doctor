@@ -54,9 +54,10 @@ async function atualizarRealizacao(escopo, usuario, estornarExecucaoId, horarioR
         }
       } else {
         const paciente = await Patient.exists({ _id: pacienteId, clinicaId }).session(sessao);
-        const executante = await User.exists({ _id: executanteId, clinicaId, isActive: true, role: { $ne: 'recepcionista' } }).session(sessao);
+        const executante = await User.findOne({ _id: executanteId, clinicaId, isActive: true, role: { $ne: 'recepcionista' } })
+          .select('name conselhoProfissional conselhoUf registroProf numeroRegistroProfissional cboTiss').session(sessao).lean();
         if (!paciente || !executante) throw erroAgenda(422, 'Paciente ou profissional indisponível nesta clínica.');
-        const execucao = await registrarExecucaoDaAgenda(agenda, usuarioId, sessao, horarioRealizado);
+        const execucao = await registrarExecucaoDaAgenda(agenda, usuarioId, sessao, horarioRealizado, executante);
         pendencias = await encaminharExecucaoPlanejada({ clinicaId, executanteId }, execucao, sessao);
         atualizacao.$set.execucaoAgendaId = execucao.execucaoId;
       }

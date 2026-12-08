@@ -16,7 +16,7 @@ const Convenio = require('../src/modules/convenios/convenio.model.js');
 const { ExecucaoAssistencial } = require('../src/modules/patients/execucao.model.js');
 const { confirmarExecucao, listarExecucoesConvenio } = require('../src/modules/patients/execucao.service.js');
 const { AutorizacaoTiss } = require('../src/modules/tiss/tiss.autorizacao.model.js');
-const { consultarAutorizacao, criarAutorizacao, registrarSessao, registrarSessaoAssistencial } = require('../src/modules/tiss/tiss.autorizacao.service.js');
+const { consultarAutorizacao, criarAutorizacao, revisarAutorizacao, registrarSessao, registrarSessaoAssistencial } = require('../src/modules/tiss/tiss.autorizacao.service.js');
 const {
   OperadoraTiss, ConcessaoTiss, ConvenioOperadora, EntidadeFaturadoraTiss, UnidadeExecutanteTiss,
   ContratoTissVersao, CoberturaPacienteTiss, CatalogoTussTiss, TermoTussTiss
@@ -324,6 +324,14 @@ test('MongoDB descartável impõe unicidade por clínica e preserva cadastros le
     assert.equal(String(fonte.tissEmissaoGuard), emitida);
     const salvo = await consultarAutorizacao(clinicaId, autorizada.dados.id, {});
     assert.equal(salvo.sessoes[0].emissao.id, emitida);
+    const revisada = await revisarAutorizacao(a, autorizada.dados.id, {
+      requestId: pedido(30), expectedRevision: salvo.revisao, vigencia: salvo.vigencia,
+      procedimentos: [{ codigoTuss: termoTuss.codigo, quantidadeAutorizada: 2 }],
+      ajusteSolicitante: { cbo: '223605' }, motivoCboDesconhecido: null
+    });
+    assert.equal(revisada.contagem.disponiveis, 1);
+    assert.equal(revisada.sessoes[0].emissao.id, emitida);
+    assert.equal(sha256((await baixarLote(clinicaId, emitida, lote.numero)).bytes), lote.sha256);
 
     await t.test('confirmações concorrentes pela agenda geram uma sessão e estorno concorre com o fechamento', async t => {
       process.env.TISS_ENABLED = 'true';

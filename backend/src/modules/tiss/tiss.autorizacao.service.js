@@ -4,7 +4,7 @@ const Patient = require('../patients/patient.model.js');
 const User = require('../users/user.model.js');
 const Appointment = require('../appointments/appointment.model.js');
 const { diaDaAgenda } = require('../appointments/appointment.horarios.js');
-const { buscarSolicitanteExterno } = require('./tiss.solicitantes.js');
+const { SolicitanteExternoTiss, buscarSolicitanteExterno, cboVigente } = require('./tiss.solicitantes.js');
 const { numeroRegistroParaTiss } = require('../users/user.credenciais.js');
 const { AutorizacaoTiss } = require('./tiss.autorizacao.model.js');
 const { OperadoraTiss, ContratoTissVersao } = require('./tiss.models.js');
@@ -205,7 +205,7 @@ async function listarFilaFaturamento(clinicaId, { pacienteId, cursor, limite }) 
   const docs = await AutorizacaoTiss.find({
     clinicaId, 'eventos.tipo': 'realizacao', ...(pacienteId ? { pacienteId } : {}), ...(cursor ? { _id: { $lt: cursor } } : {})
   }).sort({ _id: -1 }).limit(limite + 1).select([
-    'pacienteId solicitanteId solicitanteExternoId solicitante operadoraId numeroGuia codigoContrato procedimentos dispensada',
+    'pacienteId solicitanteId solicitanteExternoId solicitante ajusteSolicitante operadoraId numeroGuia codigoContrato procedimentos dispensada',
     'eventos.tipo eventos.sessaoId eventos.codigoTuss eventos.dataRealizacao eventos.origemAssistencial',
     'emissoes.sessaoId'
   ].join(' ')).schemaLevelProjections(false).read('primary').lean();
@@ -250,8 +250,8 @@ async function listarFilaFaturamento(clinicaId, { pacienteId, cursor, limite }) 
     OperadoraTiss.find({ _id: { $in: operadorasIds } }).select('nome').read('primary').lean(),
     identificarOrigensAtivas(clinicaId, origens),
     Promise.all([...porContratoData].map(async ([chave, { codigo, data }]) => {
-      const contrato = await revisaoNaData(ContratoTissVersao, { clinicaId, codigo }, data, { select: 'ativo vigencia regras' });
-      porContratoData.set(chave, contrato?.regras);
+      const contrato = await revisaoNaData(ContratoTissVersao, { clinicaId, codigo }, data, { select: 'nome ativo vigencia regras' });
+      porContratoData.set(chave, contrato);
     }))
   ]);
   const nomes = (docs, campo) => new Map(docs.map(doc => [String(doc._id), doc[campo]]));
@@ -264,8 +264,10 @@ async function listarFilaFaturamento(clinicaId, { pacienteId, cursor, limite }) 
     const operadoraId = String(doc.operadoraId);
     const pacienteNome = porPaciente.get(pacienteId) ?? null;
     return {
-      id: String(doc._id), pacienteId, pacienteNome, solicitanteId, solicitanteNome: doc.solicitante?.nome ?? porProfissional.get(solicitanteId) ?? null,
+      id: String(doc._id), pacienteId, pacienteNome, solicitanteId,
+      solicitanteNome: doc.ajusteSolicitante?.nome ?? doc.solicitante?.nome ?? porProfissional.get(solicitanteId) ?? null,
       operadoraId, operadoraNome: porOperadora.get(operadoraId) ?? null, codigoContrato: doc.codigoContrato,
+      contratoNome: porContratoData.get(JSON.stringify([doc.codigoContrato, sessoes[0].dataRealizacao]))?.nome ?? null,
       ...(doc.dispensada ? { dispensada: true } : { numeroGuia: doc.numeroGuia }),
       sessoes: sessoes.map(sessao => {
         const origem = eventosRealizacao.get(sessao.id);
@@ -273,7 +275,7 @@ async function listarFilaFaturamento(clinicaId, { pacienteId, cursor, limite }) 
         const pendencias = [];
         if (!pacienteNome) pendencias.push('TISS_PACIENTE_NAO_ENCONTRADO');
         if (origem && !ativas.has(idDaOrigem(origem))) pendencias.push('TISS_EXECUCAO_ORIGEM_INATIVA');
-        const regras = porContratoData.get(JSON.stringify([doc.codigoContrato, sessao.dataRealizacao]));
+        const regras = porContratoData.get(JSON.stringify([doc.codigoContrato, sessao.dataRealizacao]))?.regras;
         if ((!origem || regras?.exigirComprovacao) && !sessao.comprovacao) pendencias.push('TISS_COMPROVACAO_NECESSARIA');
         if (regras?.exigirAssinaturaDigital) pendencias.push('TISS_ASSINATURA_DIGITAL_NECESSARIA');
         return {
@@ -301,7 +303,75 @@ async function consultarAutorizacao(clinicaId, id, { data = hoje() }) {
     const emissao = emissoes.get(sessao.id);
     if (emissao) sessao.emissao = { id: String(emissao.emissaoId), numeroGuia: emissao.numeroGuia };
   }
-  return dados;
+  return { ...dados, revisao: doc.revisao, solicitante: await dadosSolicitanteDaAutorizacao(clinicaId, doc),
+    motivoCboDesconhecido: doc.motivoCboDesconhecido ?? null };
+}
+
+const camposCredencial = 'name conselhoProfissional registroProf numeroRegistroProfissional conselhoUf cboTiss';
+
+async function dadosSolicitanteDaAutorizacao(clinicaId, doc, ler) {
+  const um = ler ?? ((modelo, filtro, campos) => modelo.findOne(filtro).select(campos).read('primary').lean());
+  const fonte = doc.solicitanteExternoId
+    ? (await um(SolicitanteExternoTiss, { _id: doc.solicitanteExternoId, clinicaId }, 'dados'))?.dados
+    : doc.solicitanteId && credenciaisDoMembro(await um(User, { _id: doc.solicitanteId, clinicaId }, camposCredencial));
+  const preenchidos = dados => Object.fromEntries(Object.entries(dados ?? {}).filter(([, valor]) => Boolean(valor)));
+  return { ...preenchidos(fonte), ...preenchidos(doc.solicitante), ...preenchidos(doc.ajusteSolicitante) };
+}
+
+async function revisarAutorizacao(contexto, id, entrada) {
+  const { clinicaId, ato } = pedido(contexto, 'revisar_autorizacao', id, entrada);
+  const escopo = { clinicaId, _id: id };
+  await verificarIndicesUnicos(AutorizacaoTiss);
+  await gravarComGuarda(clinicaId, async sessao => {
+    const doc = exigirAutorizacao(await registroPor(escopo, camposInternos + ' +revisoesCadastro', sessao));
+    if (doc.dispensada) throw new ErroTiss(422, 'TISS_DISPENSA_IMUTAVEL', 'Esta sessão tem dispensa contratual.');
+    const anterior = doc.revisoesCadastro?.find(item => item.auditoria.chave === ato.chave);
+    if (anterior) return conferirRepeticao(anterior.auditoria, ato);
+    if (doc.revisao !== entrada.expectedRevision) throw novaRevisaoNecessaria();
+    const { procedimentos, vigencia } = entrada;
+    const estado = estadoDasSessoes(doc);
+    if (procedimentos.length !== estado.procedimentos.size || procedimentos.some(item => {
+      const atual = estado.procedimentos.get(item.codigoTuss);
+      return !atual || item.quantidadeAutorizada < atual.realizadas;
+    })) {
+      throw new ErroTiss(422, 'TISS_REVISAO_SESSOES_INVALIDA', 'Mantenha os procedimentos e informe quantidades iguais ou superiores às sessões já realizadas.');
+    }
+    if (doc.eventos.some(evento => evento.tipo === 'realizacao' && !dentroDaVigencia(vigencia, evento.dataRealizacao))) {
+      throw new ErroTiss(422, 'TISS_REVISAO_VIGENCIA_INVALIDA', 'A vigência deve preservar todas as realizações registradas.');
+    }
+    if (vigencia.inicio !== doc.vigencia.inicio || vigencia.fim !== (doc.vigencia.fim ?? null)) {
+      const { contrato } = await resolverCoberturaVigente(clinicaId, doc.pacienteId, doc.codigoCobertura, vigencia.inicio, doc.codigoContrato);
+      if (String(contrato.operadoraId) !== String(doc.operadoraId) || contrato.codigoPrestador !== doc.codigoPrestador ||
+        procedimentos.some(item => !contrato.tarifas.some(tarifa => tarifa.codigoTuss === item.codigoTuss && tarifaValida(tarifa, contrato.regras)))) {
+        throw new ErroTiss(422, 'TISS_REVISAO_VIGENCIA_INVALIDA', 'A cobertura, o prestador e os procedimentos devem permanecer compatíveis com o contrato.');
+      }
+      await exigirCodigos(contrato.catalogoTussVersao, vigencia.inicio, procedimentos.map(item => item.codigoTuss));
+    }
+    const ajusteSolicitante = { ...doc.ajusteSolicitante, ...entrada.ajusteSolicitante };
+    const cadastro = await dadosSolicitanteDaAutorizacao(clinicaId, { ...doc, ajusteSolicitante });
+    const motivoCboDesconhecido = entrada.motivoCboDesconhecido;
+    if (motivoCboDesconhecido && (!doc.solicitanteExternoId || cadastro.cbo)) {
+      throw new ErroTiss(422, 'TISS_CBO_EXCECAO_INCOMPATIVEL', 'A exceção se aplica ao solicitante externo cujo CBO não pôde ser obtido.');
+    }
+    if (entrada.ajusteSolicitante?.cbo && !cboVigente(cadastro.cbo, doc.dataAutorizacao)) {
+      throw new ErroTiss(422, 'TISS_CBO_INCOMPATIVEL', 'Selecione um CBO vigente para o solicitante.');
+    }
+    if (cadastro.conselho === 'OUTROS' && (!doc.solicitanteExternoId || !cadastro.nomeConselhoOutro)) {
+      throw new ErroTiss(422, 'TISS_CREDENCIAL_NECESSARIA', 'Informe o nome do conselho do solicitante externo.');
+    }
+    const atualizado = await AutorizacaoTiss.updateOne({ ...escopo, revisao: doc.revisao }, {
+      $set: { vigencia, procedimentos, ajusteSolicitante, motivoCboDesconhecido },
+      $inc: { revisao: 1 },
+      $push: { revisoesCadastro: { auditoria: ato, vigencia: doc.vigencia, procedimentos: doc.procedimentos,
+        ajusteSolicitante: doc.ajusteSolicitante, motivoCboDesconhecido: doc.motivoCboDesconhecido } }
+    }, { runValidators: true, session: sessao });
+    if (atualizado.modifiedCount !== 1) throw novaRevisaoNecessaria();
+  });
+  return consultarAutorizacao(clinicaId, id, {});
+}
+
+function novaRevisaoNecessaria() {
+  return new ErroTiss(409, 'TISS_AUTORIZACAO_DESATUALIZADA', 'A autorização mudou. Reabra os detalhes antes de salvar.');
 }
 
 async function saldoPlanejado({ clinicaId, pacienteId }, { autorizacaoId, codigoCobertura, codigoTuss }, data, sessaoMongo) {
@@ -624,6 +694,7 @@ async function estornarSessaoDaAgenda(contexto, execucao, sessaoMongo) {
 }
 
 module.exports = {
-  listarAutorizacoes, listarFilaFaturamento, consultarAutorizacao, saldoPlanejado, criarAutorizacao, registrarSessao, registrarSessaoAssistencial,
+  listarAutorizacoes, listarFilaFaturamento, consultarAutorizacao, revisarAutorizacao, dadosSolicitanteDaAutorizacao,
+  saldoPlanejado, criarAutorizacao, registrarSessao, registrarSessaoAssistencial,
   estadoDasSessoes, lerSenhaAutorizacao, exigirSolicitante, credenciaisDoMembro, registrarSessaoDispensada, estornarSessaoDaAgenda
 };

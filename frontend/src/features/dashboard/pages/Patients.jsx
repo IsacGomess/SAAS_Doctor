@@ -191,13 +191,11 @@ export const Patients = () => {
   }, [selectedMonth, expandedPatientId]);
 
   const getConvenioLabel = (paciente) => {
-    if (!paciente?.convenioId) return "Particular";
-
     const convenio = convenios.find(
       (c) => c._id === paciente.convenioId || c._id === paciente.convenioId?._id
     );
 
-    return convenio?.nome || "Particular";
+    return convenio?.nome || "Convênio indisponível";
   };
 
   const handleEditPatient = (paciente) => {
@@ -627,7 +625,10 @@ export const Patients = () => {
                               <>
                                 <div className="fw-bold text-dark">{paciente.name}</div>
                                 <small className="text-muted d-block">
-                                  Plano: {getConvenioLabel(paciente)}
+                                  {paciente.coberturasAtivas?.length
+                                    ? 'Coberturas ativas: ' + [...new Set(paciente.coberturasAtivas.map(({ convenioId, plano }) =>
+                                      [convenios.find(convenio => convenio._id === convenioId)?.nome, plano].filter(Boolean).join(' — ') || 'Convênio TISS'))].join(' · ')
+                                    : paciente.convenioId ? 'Plano cadastrado: ' + getConvenioLabel(paciente) : 'Sem plano cadastrado'}
                                 </small>
                               </>
                             )}

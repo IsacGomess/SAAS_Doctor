@@ -31,7 +31,7 @@ const hora = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/);
 const participante = z.strictObject({
   profissionalId: id,
   codigoPrestador: texto(14),
-  cbo: z.string().regex(/^\d{6}$/),
+  cbo: z.string().regex(/^\d{6}$/).optional(),
   grauPart: z.string().regex(/^(?:0\d|1[0-3])$/).optional()
 });
 const dadosLinha = z.strictObject({

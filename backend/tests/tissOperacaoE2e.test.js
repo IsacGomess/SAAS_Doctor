@@ -815,6 +815,17 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
   assert.equal(await js(() => [...document.querySelectorAll('button')].some(el =>
     el.getClientRects().length && el.innerText.trim() === 'Confirmar fechamento')), false);
   await clicar('Corrigir');
+  await clicar('Ver autorização e solicitante');
+  await clicar('Editar autorização');
+  await mudar('Sessões autorizadas · TUSS ' + codigoTuss, '11');
+  await mudar('Buscar CBO por nome ou código', '225142');
+  await clicar('Buscar CBO');
+  await mudar('Ocupação TUSS', '225142');
+  await clicar('Salvar revisão da autorização', undefined, {
+    resposta: { metodo: 'PATCH', caminho: /^\/api\/tiss\/autorizacoes\/[^/]+$/, status: 200 }
+  });
+  await ver('Autorização revisada e pendências revalidadas.');
+  await clicar('Ocultar autorização e solicitante');
   const camposGuia = [
     ['atendimentoRN', 'Atendimento a recém-nascido', 'N'], ['solicitanteDoContrato', 'Solicitante do próprio contrato', false],
     ['dataSolicitacao', 'Data da solicitação', dia], ['caraterAtendimento', 'Caráter do atendimento', '1'],
@@ -824,6 +835,7 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
   for (const [, rotulo, valor] of camposGuia) await mudar(rotulo, String(valor));
   await clicar('Salvar dados da guia');
   await ver('Dados da guia atualizados na conferência.');
+  await ver('1 autorização · 1 sessão');
   await clicar('Revisar lote');
   await ver('Guias conferidas');
   await ver('125,50');
@@ -862,7 +874,7 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
   assert.match(xml, /09:30:00/);
   assert.match(xml, /<ans:contratadoSolicitante><ans:codigoPrestadorNaOperadora>010198</);
   assert.match(xml, /<ans:nomeProfissional>Profissional Externo E2E</);
-  assert.match(xml, /<ans:CBOS>225125</);
+  assert.match(xml, /<ans:CBOS>225142</);
   assert.match(xml, /<ans:contratadoExecutante><ans:codigoPrestadorNaOperadora>010101</);
   assert.equal(createHash('sha256').update(bytesXml).digest('hex'), lote.arquivoSha256);
   const { validarXmls } = require('../src/modules/tiss/tiss.xsd.js');
@@ -949,7 +961,7 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
   await clicar('Enviar Doc. Assinado');
   await assinar(navegador);
   await ver('Assinaturas registradas');
-  await ver('Restantes: 9');
+  await ver('Restantes: 10');
   await ver('Faturadas: 1');
   t.diagnostic('Agenda · Estorno bloqueado após emissão e assinatura posterior sem consumir outra sessão.');
 

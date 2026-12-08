@@ -37,6 +37,8 @@ export const consultarCoberturas = (pacienteId, signal) => listarTodas(`/pacient
 export const consultarCarteira = (pacienteId, codigo, versao, signal) => listar(
   `/pacientes/${pacienteId}/coberturas/${encodeURIComponent(codigo)}`, { versao, identificacao: 'carteira' }, signal);
 export const consultarAutorizacoes = (pacienteId, signal) => listarTodas('/autorizacoes', { pacienteId }, signal);
+export const consultarAutorizacao = (autorizacaoId, signal) => listar('/autorizacoes/' + autorizacaoId, undefined, signal);
+export const revisarAutorizacao = (autorizacaoId, entrada) => dados(api.patch(base + '/autorizacoes/' + autorizacaoId, entrada));
 export const consultarTermo = (codigo, versao, data, signal) => listar(`/tuss/22/${codigo}`, { versao, data }, signal);
 export const pesquisarProcedimentosTuss = (q, data, versao, signal) => listar('/tuss/22/pesquisa', { q, data, versao }, signal);
 export const consultarEdicoesTuss = signal => listar('/tuss/22', undefined, signal);
