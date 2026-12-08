@@ -9,6 +9,8 @@ O checkout original do MED1 na branch `faturamento` contém a fundação (`f22f4
 - [Motor SP/SADT, contratos e verificação isolada](MOTOR.md)
 - [Auditoria operacional, correções e aceite da jornada](AUDITORIA-OPERACIONAL.md)
 - [Confirmação pela agenda, estorno e aceite de 07/12/2026](FLUXO-EXECUCAO-CLINICA.md)
+- [Revisão de autorizações e conferência do faturamento](REFINO-CONFERENCIA.md)
+- [Agenda de hoje no Dashboard e decisão sobre setores](DASHBOARD-AGENDA.md)
 
 O acervo original está em `Documents/ChatGPT/Med1pe DEV/plans/med1-tiss/`. Ele contém `plano.md` e `plano.html`, `matriz.md` e `matriz.html`, `prototipo.html` e seus arquivos locais, `fluxo.html`, `CONTEXTO-DA-SESSAO.md` e `evidencias/`. O acervo preserva a matriz ANS e as referências de interface, incluindo as verificações anteriores do protótipo em desktop e celular. A sessão interativa do Plan Canvas depende de loopback, que o sandbox retornou como `EPERM`. O plano renderizado localmente está disponível no acervo.
 

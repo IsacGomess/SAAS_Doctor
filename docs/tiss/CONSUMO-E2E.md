@@ -63,3 +63,7 @@ A próxima etapa é a validação manual pelo mantenedor no VS Code. Permanece n
 ## Aceite da confirmação pela agenda em 07/12/2026
 
 O E2E completo no Mac terminou em **32,174 segundos**, com **387 de 500 requisições utilizadas** e **113 disponíveis**. A variação foi de **zero** em relação à execução imediatamente anterior usada como referência para a mudança. A margem mínima de 50 foi superada. O consumo desta implementação está verificado. [Aceite do fluxo completo](FLUXO-EXECUCAO-CLINICA.md#aceite-integral-em-07122026)
+
+## Refinamentos em 08/12/2026
+
+O mantenedor confirmou **381 de 500 requisições utilizadas** e **119 disponíveis** após os refinamentos. Foram seis requisições a menos que na execução anterior de 387. A margem mínima de 50 foi superada. [Aceite automatizado](REFINO-CONFERENCIA.md#aceite-automatizado-em-08122026)
