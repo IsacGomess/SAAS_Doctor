@@ -4,6 +4,7 @@ const Patient = require('../patients/patient.model.js');
 const WaitingLine = require('../waiting-line/waiting-line.model.js'); // Ajuste o caminho se houver módulo específico
 const Convenio = require('../convenios/convenio.model.js');
 const User = require('../users/user.model.js');
+const { diaDaAgenda, comecoDoDia, intervalo } = require('../appointments/appointment.horarios.js');
 
 class ReportsService {
     // 📊 Gráfico A: Volume Mensal de Agendamentos (Por Status)
@@ -162,8 +163,8 @@ class ReportsService {
     async getDashboardSummary(clinicaId, userId, subscriptionPlan = null) {
         try {
             const today = new Date();
-            const startOfDay = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 0, 0, 0, 0);
-            const endOfDay = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 23, 59, 59, 999);
+            const dataAgenda = diaDaAgenda(today);
+            const { inicio: startOfDay, fim: endOfDay } = intervalo(comecoDoDia(dataAgenda), 1440);
 
             const startOfWeek = new Date(today);
             const day = today.getDay();
@@ -206,7 +207,7 @@ class ReportsService {
                     {
                         $match: {
                             ...scopeFilter,
-                            appointmentDate: { $gte: startOfDay, $lte: endOfDay }
+                            appointmentDate: { $gte: startOfDay, $lt: endOfDay }
                         }
                     },
                     {
@@ -267,7 +268,7 @@ class ReportsService {
                 ]),
                 Appointment.find({
                     ...scopeFilter,
-                    appointmentDate: { $gte: startOfDay, $lte: endOfDay }
+                    appointmentDate: { $gte: startOfDay, $lt: endOfDay }
                 })
                 .populate('patientId', 'name')
                 .sort({ appointmentDate: 1 })
@@ -338,6 +339,7 @@ class ReportsService {
                     total: item.total
                 })),
                 weeklyStatusByDay: weeklyStatusByDayMapped,
+                dataAgenda,
                 agendaHoje: agendaToday.map(item => ({
                     _id: item._id,
                     patientName: item.patientId?.name || 'Paciente sem nome',

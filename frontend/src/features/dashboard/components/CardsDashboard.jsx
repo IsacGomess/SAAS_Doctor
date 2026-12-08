@@ -3,12 +3,9 @@ import { Fragment, useCallback, useEffect, useState } from 'react';
 import { getDashboardSummary } from '../services/dashboardService';
 import { getPlansWeekly } from '../services/planService';
 import { updateAppointmentStatus } from '../../clinic/services/appointmentService';
-import { createWaitingLineEntry, getWaitingLine } from '../../waiting-line/services/waitingLineService';
-import { useAuth } from '../../../hooks/useAuth';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { acoesAgendaHoje, formatarDataAgenda, formatarHoraAgenda } from './agendaHoje';
 import './CardsDashboard.css';
-
-const DEFAULT_CLINIC_AREA = 'Geral';
 
 const dashboardGridVariants = {
     hidden: { opacity: 0, y: 12 },
@@ -44,20 +41,20 @@ export function CardsDashboard() {
         professionalTopPatientsMonth: [],
         professionalReturnsByMonth: [],
         professionalFinancialDisclaimer: '',
-        agendaHoje: []
+        agendaHoje: [],
+        dataAgenda: null
     });
     const [plans, setPlans] = useState([]);
     const [weeklyCapacity, setWeeklyCapacity] = useState(80);
     const [expandedAppointmentId, setExpandedAppointmentId] = useState(null);
-    const [addingPatientId, setAddingPatientId] = useState(null);
     const [statusUpdatingId, setStatusUpdatingId] = useState(null);
-    const { clinicArea, clinicaId, userId } = useAuth();
     const prefersReducedMotion = useReducedMotion();
     const isProfessionalPlan = summary.dashboardPlan === 'professional';
 
-    const loadSummary = useCallback(async () => {
+    const loadSummary = useCallback(async signal => {
         try {
-            const data = await getDashboardSummary();
+            const data = await getDashboardSummary(signal);
+            if (signal?.aborted) return;
             setSummary({
                 dashboardPlan: data?.dashboardPlan ?? null,
                 consultasHoje: data?.consultasHoje ?? 0,
@@ -73,13 +70,14 @@ export function CardsDashboard() {
                 professionalTopPatientsMonth: data?.professionalTopPatientsMonth ?? [],
                 professionalReturnsByMonth: data?.professionalReturnsByMonth ?? [],
                 professionalFinancialDisclaimer: data?.professionalFinancialDisclaimer ?? '',
-                agendaHoje: data?.agendaHoje ?? []
+                agendaHoje: data?.agendaHoje ?? [],
+                dataAgenda: data?.dataAgenda ?? null
             });
 
             if (data?.dashboardPlan !== 'professional') {
                 try {
                     const plansData = await getPlansWeekly(5);
-                    setPlans(plansData || []);
+                    if (!signal?.aborted) setPlans(plansData || []);
                 } catch (err) {
                     console.warn('Erro ao carregar planos semanais:', err);
                 }
@@ -87,22 +85,17 @@ export function CardsDashboard() {
                 setPlans([]);
             }
         } catch (error) {
-            console.error('Erro ao carregar resumo do dashboard:', error);
+            if (!signal?.aborted) console.error('Erro ao carregar resumo do dashboard:', error);
         }
     }, []);
 
     useEffect(() => {
-        loadSummary();
+        const controller = new AbortController();
+        queueMicrotask(() => {
+            if (!controller.signal.aborted) void loadSummary(controller.signal);
+        });
+        return () => controller.abort();
     }, [loadSummary]);
-
-    const formatHour = (value) => {
-        if (!value) return '--:--';
-
-        const date = new Date(value);
-        if (Number.isNaN(date.getTime())) return '--:--';
-
-        return date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-    };
 
     const getBadgeClass = (status) => {
         switch (status) {
@@ -180,66 +173,6 @@ export function CardsDashboard() {
         }
     };
 
-    const handleAddToWaitingLine = async (appointment) => {
-        try {
-            setAddingPatientId(appointment._id);
-
-            const patientId = appointment.patientId?._id || appointment.patientId;
-            if (!patientId) {
-                alert('Paciente não identificado para adicionar à fila.');
-                return;
-            }
-
-            const selectedClinicArea = clinicArea || localStorage.getItem('clinicArea') || DEFAULT_CLINIC_AREA;
-            const selectedClinicaId = clinicaId || localStorage.getItem('clinicaId');
-
-            try {
-                const listResp = await getWaitingLine({ clinicArea: selectedClinicArea });
-                const list = Array.isArray(listResp) ? listResp : (listResp?.waitingLine || []);
-                const todays = list.filter((entry) => {
-                    const pid = entry.patientId && (entry.patientId._id || entry.patientId);
-                    if (!pid || pid.toString() !== patientId.toString()) return false;
-                    const checkIn = entry.checkInAt || entry.calledAt || entry.attendedAt;
-                    if (!checkIn) return false;
-                    const d = new Date(checkIn);
-                    const today = new Date();
-                    return d.getFullYear() === today.getFullYear()
-                        && d.getMonth() === today.getMonth()
-                        && d.getDate() === today.getDate()
-                        && entry.status !== 'finalizado'
-                        && entry.status !== 'cancelado';
-                });
-
-                if (todays.length > 0) {
-                    alert('Este paciente já foi inserido na fila hoje.');
-                    return;
-                }
-            } catch (err) {
-                console.warn('Falha ao verificar duplicatas na fila:', err);
-            }
-
-            const payload = {
-                patientId,
-                clinicaId: selectedClinicaId,
-                clinicArea: selectedClinicArea,
-                assignedTo: userId || undefined,
-                source: 'consulta_agendada'
-            };
-
-            const createdEntry = await createWaitingLineEntry(payload);
-            if (!createdEntry?.success && !createdEntry?.entry) {
-                throw new Error('A API não confirmou a inclusão do paciente na fila.');
-            }
-
-            alert(`Paciente ${appointment.patientName || 'Paciente'} adicionado à fila de espera.`);
-        } catch (error) {
-            console.error('Erro ao adicionar paciente à fila de espera:', error);
-            alert('Não foi possível adicionar o paciente à fila. Tente novamente.');
-        } finally {
-            setAddingPatientId(null);
-        }
-    };
-
     return (
         <>
         <motion.div
@@ -298,9 +231,9 @@ export function CardsDashboard() {
                         <div className="card-body dashboard-surface-body">
                             <div className="d-flex justify-content-between align-items-center mb-4">
                                 <h5 className="card-title fs-5 fw-bold text-uppercase m-0 dashboard-section-title">Agenda de Hoje</h5>
-                                <select className="form-select form-select-sm w-auto dashboard-select">
-                                    <option>Geral</option>
-                                </select> 
+                                {summary.dataAgenda && <time className="small text-muted text-nowrap" dateTime={summary.dataAgenda}>
+                                    {formatarDataAgenda(summary.dataAgenda)}
+                                </time>}
                             </div>
 
                             <div className="table-responsive dashboard-table-wrap">
@@ -326,7 +259,7 @@ export function CardsDashboard() {
                                                             animate={{ opacity: 1, y: 0 }}
                                                             transition={prefersReducedMotion ? { duration: 0 } : { duration: 0.24, ease: 'easeOut', delay: index * 0.03 }}
                                                         >
-                                                            <td>{formatHour(appointment.appointmentDate)}</td>
+                                                            <td>{formatarHoraAgenda(appointment.appointmentDate)}</td>
                                                             <td><strong>{appointment.patientName}</strong></td>
                                                             <td>{appointment.notes || 'Consulta'}</td>
                                                             <td>
@@ -370,37 +303,11 @@ export function CardsDashboard() {
                                                                             <small className="text-muted">{appointment.notes || 'Sem observações'}</small>
 
                                                                             <div className="d-flex flex-wrap gap-2">
-                                                                                {['agendado', 'confirmado'].includes(appointment.status) && (
-                                                                                    <button
-                                                                                        className="btn btn-sm btn-outline-success"
-                                                                                        onClick={() => handleAddToWaitingLine(appointment)}
-                                                                                        disabled={addingPatientId === appointment._id}
-                                                                                    >
-                                                                                        {addingPatientId === appointment._id ? 'Adicionando...' : 'Add à Fila de espera'}
-                                                                                    </button>
-                                                                                )}
-
-                                                                                <button
-                                                                                    className="btn btn-sm btn-outline-success"
-                                                                                    onClick={() => handleStatusChange(appointment._id, 'confirmado')}
+                                                                                {acoesAgendaHoje.map(({ status, rotulo, cor }) => <button key={status} type="button"
+                                                                                    className={`btn btn-sm btn-outline-${cor}`}
+                                                                                    onClick={() => handleStatusChange(appointment._id, status)}
                                                                                     disabled={statusUpdatingId === appointment._id}
-                                                                                >
-                                                                                    Confirmar
-                                                                                </button>
-                                                                                <button
-                                                                                    className="btn btn-sm btn-outline-secondary"
-                                                                                    onClick={() => handleStatusChange(appointment._id, 'atendido')}
-                                                                                    disabled={statusUpdatingId === appointment._id}
-                                                                                >
-                                                                                    Marcar como Atendido
-                                                                                </button>
-                                                                                <button
-                                                                                    className="btn btn-sm btn-outline-danger"
-                                                                                    onClick={() => handleStatusChange(appointment._id, 'cancelado')}
-                                                                                    disabled={statusUpdatingId === appointment._id}
-                                                                                >
-                                                                                    Cancelar Agendamento
-                                                                                </button>
+                                                                                >{rotulo}</button>)}
                                                                             </div>
                                                                         </motion.div>
                                                                     )}
