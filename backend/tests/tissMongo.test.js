@@ -10,6 +10,7 @@ const User = require('../src/modules/users/user.model.js');
 const Patient = require('../src/modules/patients/patient.model.js');
 const Evolution = require('../src/modules/patients/evolution.model.js');
 const Appointment = require('../src/modules/appointments/appointment.model.js');
+const atualizarRealizacao = require('../src/modules/appointments/appointment.realizacao.js');
 const Clinica = require('../src/modules/clinics/clinic.model.js');
 const Convenio = require('../src/modules/convenios/convenio.model.js');
 const { ExecucaoAssistencial } = require('../src/modules/patients/execucao.model.js');
@@ -323,5 +324,53 @@ test('MongoDB descartável impõe unicidade por clínica e preserva cadastros le
     assert.equal(String(fonte.tissEmissaoGuard), emitida);
     const salvo = await consultarAutorizacao(clinicaId, autorizada.dados.id, {});
     assert.equal(salvo.sessoes[0].emissao.id, emitida);
+
+    await t.test('confirmações concorrentes pela agenda geram uma sessão e estorno concorre com o fechamento', async t => {
+      process.env.TISS_ENABLED = 'true';
+      t.after(() => { delete process.env.TISS_ENABLED; });
+      const autorizacaoAgenda = await criarAutorizacao(a, {
+        pacienteId: cobertura.pacienteId, solicitanteId: a.usuarioId, codigoCobertura: novaCobertura.codigo, codigoContrato: vinculo.codigo,
+        numeroGuia: 'SIM-005', dataAutorizacao: '2026-11-01', vigencia: { inicio: '2026-11-01', fim: '2026-11-27' },
+        procedimentos: [{ codigoTuss: termoTuss.codigo, quantidadeAutorizada: 10 }], requestId: pedido(28)
+      });
+      const agenda = await Appointment.create({
+        patientId: cobertura.pacienteId, profissionalId: a.usuarioId, clinicaId,
+        appointmentDate: new Date('2026-11-27T12:30:00Z'), status: 'confirmado',
+        convenio: { codigoCobertura: novaCobertura.codigo, codigoTuss: termoTuss.codigo, autorizacaoId: autorizacaoAgenda.dados.id }
+      });
+      const filtro = { _id: agenda._id, clinicaId };
+      const usuario = { id: a.usuarioId, role: 'fisioterapeuta', registroProf: '00001' };
+      const evolucoesAntes = await Evolution.countDocuments({ clinicaId });
+      const [primeira, segunda] = await Promise.all([atualizarRealizacao(filtro, usuario), atualizarRealizacao(filtro, usuario)]);
+      const origem = String(primeira.appointment.execucaoAgendaId);
+      assert.equal(String(segunda.appointment.execucaoAgendaId), origem);
+      assert.equal(primeira.saldo.disponiveis, 9);
+      assert.equal(segunda.saldo.disponiveis, 9);
+      assert.equal(await Evolution.countDocuments({ clinicaId }), evolucoesAntes);
+      assert.equal(await ExecucaoAssistencial.countDocuments({ clinicaId, agendamentoId: agenda._id }), 1);
+      const autorizacaoId = autorizacaoAgenda.dados.id;
+      const registro = await consultarAutorizacao(clinicaId, autorizacaoId, {});
+      assert.equal(registro.sessoes.length, 1);
+      assert.equal(registro.sessoes[0].realizacao.origemAssistencial.execucaoId, origem);
+      const selecaoAgenda = [{ autorizacaoId, sessoesIds: [registro.sessoes[0].id], dados: selecao[0].dados }];
+      const previaAgenda = await preverEmissao(a, selecaoAgenda, agora);
+      assert.equal(previaAgenda.valida, true, JSON.stringify(previaAgenda.pendencias));
+      const operacoes = await Promise.allSettled([
+        fecharEmissao(a, { selecao: selecaoAgenda, previewToken: previaAgenda.previewToken, requestId: pedido(29) }, agora),
+        atualizarRealizacao(filtro, usuario, origem)
+      ]);
+      assert.equal(operacoes.filter(item => item.status === 'fulfilled').length, 1);
+      assert.equal(operacoes.find(item => item.status === 'rejected').reason.status, 409);
+      const saldo = await consultarAutorizacao(clinicaId, autorizacaoId, {});
+      if (operacoes[0].status === 'fulfilled') {
+        assert.equal(saldo.contagem.faturadas, 1);
+        assert.equal(saldo.contagem.disponiveis, 9);
+        const { id, lotes: [loteAgenda] } = operacoes[0].value.dados;
+        assert.equal(sha256((await baixarLote(clinicaId, id, loteAgenda.numero)).bytes), loteAgenda.sha256);
+      } else {
+        assert.equal(saldo.contagem.disponiveis, 10);
+        assert.equal(await ExecucaoAssistencial.countDocuments({ clinicaId, agendamentoId: agenda._id }), 0);
+      }
+    });
   });
 });

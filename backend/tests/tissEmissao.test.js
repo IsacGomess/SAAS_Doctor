@@ -225,6 +225,44 @@ function persistenciaEmissao(t, autorizacao) {
 }
 
 const pacote = process.env.TISS_TEST_XSD_ZIP;
+test('execução da agenda entra no XML somente com a comprovação exigida e sem consultar evolução', async t => {
+  const { autorizacao, contrato } = preparar(t);
+  contrato.regras.exigirComprovacao = true;
+  const [realizacao, comprovacao] = autorizacao.eventos;
+  autorizacao.eventos = [realizacao];
+  const origem = {
+    execucaoId: id(35), itemId: id(36), agendamentoId: id(37), executanteId: id(4), confirmadaPor: id(2),
+    confirmadaEm: agora, horaInicial: '08:40:00', horaFinal: '09:10:00'
+  };
+  realizacao.origemAssistencial = origem;
+  const execucao = {
+    _id: origem.execucaoId, agendamentoId: origem.agendamentoId, pacienteId: autorizacao.pacienteId,
+    executanteId: origem.executanteId, confirmadaPor: origem.confirmadaPor, confirmadaEm: agora, modalidade: 'convenio',
+    dataRealizacao: realizacao.dataRealizacao, itens: [{ _id: origem.itemId, codigoTuss, horaInicial: origem.horaInicial, horaFinal: origem.horaFinal }]
+  };
+  executarLeitura(t, ExecucaoAssistencial, execucao);
+  const consultarEvolucao = t.mock.method(Evolution, 'findOne', () => assert.fail('Execução da agenda não depende de evolução'));
+  const conferir = () => prepararGuias(contexto, selecao, agora);
+  assert.equal((await conferir()).pendencias[0].code, 'TISS_COMPROVACAO_NECESSARIA');
+  autorizacao.eventos.push(comprovacao);
+  const plano = await conferir();
+  assert.deepEqual(plano.pendencias, []);
+  assert.equal(plano.guias[0].itens[0].origem.execucaoId, origem.execucaoId);
+  assert.equal(consultarEvolucao.mock.callCount(), 0);
+  const [lote] = dividirLotes(plano.guias, dataHoraEmissao(agora), 1);
+  assert.match(lote.xml.toString('latin1'), /<ans:horaInicial>08:40:00<\/ans:horaInicial><ans:horaFinal>09:10:00<\/ans:horaFinal>/);
+  if (pacote) {
+    const pasta = await mkdtemp(join(tmpdir(), 'med1-tiss-xsd-agenda-'));
+    t.after(() => rm(pasta, { recursive: true, force: true }));
+    process.env.TISS_XSD_DIR = join(pasta, 'schema');
+    t.after(() => { delete process.env.TISS_XSD_DIR; });
+    execFileSync('python3', [join(__dirname, '../scripts/preparar-xsd-tiss.py'), pacote, process.env.TISS_XSD_DIR]);
+    await validarXmls('04.03.00', [lote.xml]);
+  }
+  execucao.estorno = { em: agora };
+  assert.equal((await conferir()).pendencias[0].code, 'TISS_EXECUCAO_ORIGEM_INATIVA');
+});
+
 test('SP/SADT usa o solicitante externo preservado e separa o contratado executante', {
   skip: !pacote ? 'Informe TISS_TEST_XSD_ZIP com o pacote ANS de Comunicação 202511.' : false
 }, async t => {

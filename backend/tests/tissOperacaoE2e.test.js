@@ -299,9 +299,7 @@ async function safari(checar, porta, origem, respostasListagens) {
   };
 }
 
-async function assinar({ js, clicar, desenhar }) {
-  await js(() => { window.print = () => {}; });
-  await clicar('Enviar Doc. Assinado');
+async function assinar({ clicar, desenhar }) {
   await desenhar();
   await clicar('Continuar');
   await desenhar();
@@ -315,7 +313,7 @@ async function iniciarAmbiente(t, executor) {
   t.after(() => rm(pasta, { recursive: true, force: true }));
   assert.ok(process.env.TISS_TEST_XSD_ZIP && process.env.TISS_TEST_TUSS_ZIP && process.env.TISS_TEST_ANS_CSV,
     'Informe os dois ZIPs oficiais e o CSV CADOP local.');
-  const dia = hoje();
+  const dia = diaAnterior(hoje());
   const ontem = diaAnterior(dia);
   const dados = await prepararDados(t, pasta, ontem);
   const portaBackend = await portaLocal();
@@ -525,6 +523,8 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
   await clicar('Selecionar procedimento ' + codigoTuss);
   await clicar('Adicionar tarifa');
   await ver('O procedimento já tem uma tarifa.');
+  await clicar('Emissão e regras adicionais');
+  await clicar('Exigir comprovação');
   await publicarRevisao();
   const publicada = await consultar(contratoUrl);
   assert.equal(publicada.versao, 2);
@@ -589,6 +589,7 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
   await ver('GEAP — Plano Sintético E2E — ' + nomeContrato);
   await clicar('Adicionar cobertura');
   await mudar('Convênio', vinculoPendente.convenioId);
+  await mudar('Início da cobertura', dia);
   await ver('ainda não tem contrato elegível nesta data');
   await mudar('Carteira do beneficiário', '000012346');
   await clicar('Salvar cobertura');
@@ -600,10 +601,12 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
   const coberturaPendente = coberturas.itens.find(item => item.convenioId === vinculoPendente.convenioId);
   assert.equal(coberturaAtiva.codigoContrato, draft.codigo);
   assert.equal(coberturaPendente.codigoContrato, null);
+  assert.equal(coberturaPendente.vigenciaDeclarada.inicio, dia, 'A cobertura sem contrato deve estar vigente na data do planejamento.');
   assert.equal(coberturaPendente.vigenciaDeclarada.fim, null);
   const plano = await consultar('/api/tiss/pacientes/' + pacientes + '/planejamento?data=' + dia);
   assert.equal(plano.coberturas[0].plano, 'Plano Sintético E2E');
   assert.equal(plano.coberturas[0].finalCarteira, '2345');
+  assert.ok(Array.isArray(plano.pendencias), 'O planejamento deve retornar as pendências da cobertura vigente sem contrato.');
   assert.ok(plano.pendencias.some(item => item.includes('Publique um contrato')));
   t.diagnostic('6/12 · Duas carteiras no mesmo paciente, inclusive convênio com pendência financeira.');
 
@@ -640,6 +643,7 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
     await mudar('Data da autorização', dataAutorizacao);
     await mudar('Senha da autorização (quando informada)', '000123');
     await mudar('Procedimento 1', codigoTuss);
+    if (numeroGuia === 'GEAP0001') await mudar('Sessões', '10');
     await clicar('Salvar autorização');
     await ver(numeroGuia);
   }
@@ -677,13 +681,24 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
   assert.equal(await js(() => [...document.querySelectorAll('option')]
     .some(el => el.textContent.includes('GEAPEXPIRADA'))), false, 'Guia vencida visível na Agenda');
   await clicar('Confirmar Agendamento');
-  const prontuario = await aguardar(() => lerPagina(() => document.querySelector('a[href*="history?agendamento="]')?.href), 'agendamento persistido');
-  const agendamentoId = new URL(prontuario).searchParams.get('agendamento');
+  await ver('Agendamento realizado com sucesso');
+  await ver(termoTuss);
   const urlAgenda = `/api/appointments/list?date=${dia}`;
-  assert.ok((await consultar(urlAgenda)).appointments.some(item => item._id === agendamentoId && item.convenio.autorizacaoId === autorizacaoId));
+  const agendamento = (await consultar(urlAgenda)).appointments.find(item => item.convenio?.autorizacaoId === autorizacaoId);
+  assert.ok(agendamento);
+  assert.equal(agendamento.convenio.codigoCobertura, coberturaAtiva.codigo);
+  assert.equal(agendamento.convenio.codigoTuss, codigoTuss);
+  assert.equal(agendamento.convenio.procedimentoNome, termoTuss);
+  const agendamentoId = agendamento._id;
+  const detalhes = id => `button[aria-controls="appointment-details-${id}"]`;
+  const prontuario = id => `a[href$="?agendamento=${id}"]`;
+  const respostaStatus = { metodo: 'PATCH', caminho: /^\/api\/appointments\/[^/]+\/status$/, status: 200 };
   const autorizacaoUrl = `/api/tiss/autorizacoes/${autorizacaoId}`;
+  assert.equal((await consultar(autorizacaoUrl)).contagem.disponiveis, 10);
+  await clicar('Ver detalhes', detalhes(agendamentoId));
+  await clicar('Confirmar presença', `#appointment-details-${agendamentoId}`, { resposta: respostaStatus });
   const saldoAgendado = (await consultar(autorizacaoUrl)).contagem;
-  assert.equal(saldoAgendado.disponiveis, 1, 'O agendamento deve preservar o saldo autorizado');
+  assert.equal(saldoAgendado.disponiveis, 10, 'Agendamento e comparecimento administrativo preservam o saldo');
   assert.equal(saldoAgendado.realizadas, 0);
   t.diagnostic('8/12 · Agendamento por convênio vinculado a profissional, horário e autorização sem consumir saldo.');
   await captura('agenda-desktop');
@@ -729,35 +744,36 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
   assert.equal((await consultar(urlAgenda)).appointments.find(item => item._id === conflitoId).status, 'cancelado');
   t.diagnostic('Agenda · vencimento, conflito concorrente, cancelamento e reutilização do horário verificados.');
 
+  await abrirFaturamentoPeloMenu(clicar);
+  await ver('Há agendamentos por convênio, mas nenhuma execução clínica confirmada.');
+  await mudar('Convênio', operadora, true);
+  await mudar('Profissional', profissionalId);
+  await ver('Nenhum atendimento neste recorte');
+  await clicar('Limpar filtros');
+
   await entrar(contas.profissional);
   const rbac = await requisitar('/api/tiss/contexto');
   assert.equal(rbac.status, 403);
   assert.equal(rbac.corpo.code, 'TISS_ACESSO_NEGADO');
-  async function evoluir(caminho, atendimento, horas, convenioAtivo) {
-    await abrir(caminho);
-    await mudar('Diagnóstico', 'Cenário sintético de fisioterapia');
-    await mudar('Evolução', 'Procedimento realizado conforme cenário sintético.');
-    await clicar('Salvar Evolução');
-    await clicar('Clique para visualizar os dados desta evolução', '[title="Clique para visualizar os dados desta evolução"]');
-    await assinar(navegador);
-    await ver('Assinaturas registradas');
-    await clicar('Confirmar procedimentos');
-    await mudar('Data de realização', dia);
-    await mudar('Agendamento', atendimento);
-    if (convenioAtivo) await clicar('Usar procedimento da agenda');
-    else {
-      await mudar('Modalidade', 'particular');
-      await mudar('Código TUSS 1', codigoTuss);
-    }
-    await mudar('Hora inicial', horas[0]);
-    await mudar('Hora final', horas[1]);
-    await clicar('Confirmar realização');
-    await ver('Procedimentos confirmados');
+  async function abrirAgendaPeloMenu() {
+    await clicar('Agenda', 'a[href="/dashboard/clinic-schedule"]', { papelAlvo: 'link' });
+    await mudar('Visualizar Dia:', dia);
   }
-  await evoluir(prontuario, agendamentoId, ['09:00', '09:30'], true);
-  await captura('evolucao-desktop');
-  await evoluir(`/dashboard/patients/${particularId}/history`, agendamentoParticular._id, ['10:00', '10:30'], false);
-  t.diagnostic('9/12 · Evoluções assinadas e realizadas com e sem convênio, por uma conta clínica sem RBAC de faturamento.');
+  await abrirAgendaPeloMenu();
+  await clicar('Ver detalhes', detalhes(agendamentoId));
+  const acoesConvenio = `#appointment-details-${agendamentoId}`;
+  await clicar('Marcar como atendido', acoesConvenio, { resposta: respostaStatus });
+  await ver('Sessões restantes: 9');
+  await ver('Execução clínica confirmada');
+  await clicar('Desfazer confirmação', acoesConvenio, { resposta: respostaStatus });
+  await ver('Sessões restantes: 10');
+  await clicar('Marcar como atendido', acoesConvenio, { resposta: respostaStatus });
+  await ver('Sessões restantes: 9');
+  await clicar('Ver detalhes', detalhes(agendamentoParticular._id));
+  await clicar('Marcar como atendido', `#appointment-details-${agendamentoParticular._id}`, { resposta: respostaStatus });
+  assert.equal((await requisitar(`/api/patients/${pacienteId}/get-evolutions`)).status, 404);
+  await captura('agenda-realizacao');
+  t.diagnostic('9/12 · Profissional sem RBAC financeiro confirmou, estornou e reconfirmou pela agenda. Nenhuma evolução foi criada.');
 
   await entrar(contas.admin);
   const fila = await aguardar(async () => {
@@ -768,14 +784,24 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
   assert.equal(fila.itens[0].sessoes.length, 1);
   assert.equal(fila.itens[0].sessoes[0].executanteId, profissionalId);
   const saldoRealizado = (await consultar(autorizacaoUrl)).contagem;
-  assert.equal(saldoRealizado.disponiveis, 0);
+  assert.equal(saldoRealizado.disponiveis, 9);
   assert.equal(saldoRealizado.realizadas, 1);
   await abrirFaturamentoPeloMenu(clicar);
   await ver('Guia GEAP0001');
+  assert.ok(fila.itens[0].sessoes[0].pendencias.includes('TISS_COMPROVACAO_NECESSARIA'));
+  await ver('Com pendência');
+  await clicar('Conferir autorização GEAP0001');
+  await mudar('Referência do comprovante', 'Comprovante sintético externo');
+  await clicar('Registrar comprovante', undefined, {
+    resposta: { metodo: 'POST', caminho: /\/comprovacao$/, status: 201 }
+  });
+  await fecharConferencia();
   t.diagnostic('10/12 · O faturamento recebe automaticamente a execução autorizada e preserva a particular fora da fila.');
 
   await mudar('Paciente ou guia', particular);
   await ver('Nenhum atendimento neste recorte');
+  await mudar('Paciente ou guia', paciente);
+  await ver('Guia GEAP0001');
   await mudar('Paciente ou guia', 'GEAP0001');
   await mudar('Competência', dia.slice(0, 7));
   await mudar('Convênio', operadora, true);
@@ -906,6 +932,27 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
     await medirViewportsChromium({ navegador, clicar, captura, medirFila, medirConfiguracoes });
   }
 
+  await abrirAgendaPeloMenu();
+  await clicar('Ver detalhes', detalhes(agendamentoId));
+  await clicar('Desfazer confirmação', acoesConvenio, { resposta: { ...respostaStatus, status: 409 } });
+  await ver('Uma confirmação faturada ou já estornada não pode ser corrigida pela agenda.');
+  await entrar(contas.profissional);
+  await abrirAgendaPeloMenu();
+  await clicar('Abrir prontuário', prontuario(agendamentoId), { papelAlvo: 'link' });
+  await ver('A execução deste atendimento já foi confirmada.');
+  await mudar('Diagnóstico', 'Cenário sintético de fisioterapia');
+  await mudar('Evolução', 'Registro clínico posterior à confirmação na agenda.');
+  await clicar('Salvar Evolução', undefined, {
+    resposta: { metodo: 'POST', caminho: /^\/api\/patients\/create-evolution$/, status: 201 }
+  });
+  await js(() => { window.print = () => {}; });
+  await clicar('Enviar Doc. Assinado');
+  await assinar(navegador);
+  await ver('Assinaturas registradas');
+  await ver('Restantes: 9');
+  await ver('Faturadas: 1');
+  t.diagnostic('Agenda · Estorno bloqueado após emissão e assinatura posterior sem consumir outra sessão.');
+
   await entrar(contas.outraClinica);
   const contextoIsolado = await consultar('/api/tiss/contexto');
   assert.notEqual(contextoIsolado.clinicaId, contexto.clinicaId);
@@ -918,13 +965,18 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
     verificarRota: caminho => aguardar(() => lerPagina(destino => location.pathname === destino, caminho),
       `navegação do Dashboard para ${caminho}`)
   });
+  const filaIsolada = await consultar('/api/tiss/autorizacoes?visao=faturamento&contexto=1');
+  assert.deepEqual(filaIsolada.itens, []);
+  assert.deepEqual(filaIsolada.contexto.operadoras, []);
+  assert.ok(!filaIsolada.contexto.profissionais.some(([id]) => id === profissionalId));
   const inacessiveis = await requisicoes([
     { caminho: autorizacaoUrl },
     { caminho: contratoUrl },
     { caminho: `/api/tiss/lotes/${emissao.id}/${lote.numero}/arquivo` },
-    { caminho: `/api/appointments/${agendamentoId}/status`, metodo: 'PATCH', dados: { status: 'cancelado' } }
+    { caminho: `/api/appointments/${agendamentoId}/status`, metodo: 'PATCH', dados: { status: 'cancelado' } },
+    { caminho: `/api/appointments/${agendamentoId}/status`, metodo: 'PATCH', dados: { status: 'atendido' } }
   ]);
-  assert.deepEqual(inacessiveis.map(item => item.status), [404, 404, 404, 404]);
+  assert.deepEqual(inacessiveis.map(item => item.status), [404, 404, 404, 404, 404]);
   t.diagnostic('Segurança · A segunda clínica tem as mesmas permissões e permanece isolada nos cadastros, agenda e XML.');
 }
 
@@ -942,6 +994,8 @@ test(`MED1 completo em ${executor} e MongoDB replica set, do cadastro ao XML SP/
     await executarJornada(t, ambiente);
     const consumo = await lerConsumoLimite(ambiente.arquivoConsumo);
     t.diagnostic(`Rate limit geral · ${consumo.usadas}/${consumo.limite} usadas, ${consumo.restantes} disponíveis.`);
+    const delta = consumo.usadas - 387;
+    t.diagnostic(`Comparação com a última execução aprovada (387 usadas, 113 livres) · variação ${delta >= 0 ? '+' : ''}${delta}.`);
     t.diagnostic(`Consumo por endpoint · ${JSON.stringify(consumo.porEndpoint)}`);
     assert.deepEqual(consumo.chaves, ['127.0.0.1']);
     assert.equal(consumo.janelas, 1);
