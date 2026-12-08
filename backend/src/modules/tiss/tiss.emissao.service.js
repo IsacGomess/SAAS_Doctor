@@ -113,12 +113,13 @@ function prepararPersistencia(filtro, comandoHash, lotes, fechadoEm) {
       const { marcacoes } = autorizacoes.get(guia.autorizacaoId);
       for (const { sessaoId, origem } of guia.itens) {
         const chave = 'sessao:' + sessaoId;
-        const chaveClinica = origem && 'execucao:' + origem.evolucaoId + ':' + origem.itemId;
+        const origemId = origem?.execucaoId ?? origem?.evolucaoId;
+        const chaveClinica = origem && 'execucao:' + origemId + ':' + origem.itemId;
         if (chaves.has(chave) || (chaveClinica && chaves.has(chaveClinica))) throw concorrencia();
         chaves.add(chave);
         if (chaveClinica) {
           chaves.add(chaveClinica);
-          origens.set(origem.evolucaoId, { ...origem, pacienteId: guia.pacienteId });
+          origens.set(origemId, { ...origem, pacienteId: guia.pacienteId });
         }
         marcacoes.push({ sessaoId, emissaoId: _id, numeroGuia: guia.numero });
       }

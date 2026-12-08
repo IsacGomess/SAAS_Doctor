@@ -6,6 +6,7 @@ const { MAX_SESSOES_AUTORIZADAS, procedimentosValidos } = require('./tiss.autori
 const { id, codigo, requestId, dia, pagina, validar, leitura, escrita } = require('./tiss.http.js');
 const { listarAutorizacoes, listarFilaFaturamento, consultarAutorizacao, criarAutorizacao, registrarSessao,
   registrarSessaoAssistencial } = require('./tiss.autorizacao.service.js');
+const contextoFila = require('./tiss.fila.contexto.js');
 
 const { dadosExternos, referenciaContratado, texto, pesquisarCbos, listarExternos, criarExterno, completarExterno } =
   require('./tiss.solicitantes.js');
@@ -35,10 +36,11 @@ const novaAutorizacao = z.strictObject({
   (dados.solicitanteExternoId || (!dados.motivoCboDesconhecido && !dados.contratadoSolicitante)));
 const referencia = identificador(100);
 const realizacao = z.strictObject({ codigoTuss: tuss, dataRealizacao: dia, referencia, requestId });
-const realizacaoAssistencial = z.strictObject({ evolucaoId: id, itemId: id, requestId });
+const realizacaoAssistencial = z.strictObject({ evolucaoId: id.optional(), execucaoId: id.optional(), itemId: id, requestId })
+  .refine(entrada => Boolean(entrada.evolucaoId) !== Boolean(entrada.execucaoId));
 const registro = z.strictObject({ referencia, requestId });
 const filtroAutorizacoes = pagina.extend({ pacienteId: id.optional(), data: dia.optional() });
-const filtroFila = pagina.extend({ pacienteId: id.optional(), visao: z.literal('faturamento') });
+const filtroFila = pagina.extend({ pacienteId: id.optional(), visao: z.literal('faturamento'), contexto: z.literal('1').optional() });
 const consulta = z.strictObject({ data: dia.optional() });
 
 function criarRotasAutorizacao(exigirAutorizacoes, exigirEmissao) {
@@ -50,10 +52,14 @@ function criarRotasAutorizacao(exigirAutorizacoes, exigirEmissao) {
     exigir(req, res, next);
   }, async (req, res) => {
     const { clinicaId } = req.tiss;
-    const dados = req.query.visao === 'faturamento'
-      ? await listarFilaFaturamento(clinicaId, validar(filtroFila, req.query))
-      : await listarAutorizacoes(clinicaId, validar(filtroAutorizacoes, req.query));
-    leitura(res, dados);
+    if (req.query.visao !== 'faturamento') {
+      return leitura(res, await listarAutorizacoes(clinicaId, validar(filtroAutorizacoes, req.query)));
+    }
+    const filtro = validar(filtroFila, req.query);
+    const [dados, contexto] = await Promise.all([
+      listarFilaFaturamento(clinicaId, filtro), filtro.contexto && !filtro.cursor ? contextoFila(clinicaId) : null
+    ]);
+    leitura(res, { ...dados, ...(contexto && { contexto }) });
   });
   routes.use(exigirAutorizacoes);
   routes.get('/solicitantes-externos', async (req, res) => {

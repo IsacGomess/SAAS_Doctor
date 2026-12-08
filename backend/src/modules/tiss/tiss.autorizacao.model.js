@@ -41,17 +41,20 @@ function realizacaoObrigatoria() {
 }
 
 const origemAssistencial = new Schema({
-  evolucaoId: objetoId('Evolution'),
+  evolucaoId: { ...objetoId('Evolution'), required() { return !this.execucaoId; } },
+  execucaoId: { ...objetoId('ExecucaoAssistencial'), required: false },
   itemId: { type: Schema.Types.ObjectId, required: true },
   executanteId: objetoId('User'),
   agendamentoId: { type: Schema.Types.ObjectId, ref: 'Appointment' },
-  assinadaEm: { type: Date, required: true },
+  assinadaEm: { type: Date, required() { return !this.execucaoId; } },
+  confirmadaPor: { ...objetoId('User'), required() { return Boolean(this.execucaoId); } },
+  confirmadaEm: { type: Date, required() { return Boolean(this.execucaoId); } },
   horaInicial: { type: String },
   horaFinal: { type: String }
 }, subdoc);
 
 const evento = new Schema({
-  tipo: { type: String, required: true, enum: ['realizacao', 'comprovacao', 'faturamento'] },
+  tipo: { type: String, required: true, enum: ['realizacao', 'comprovacao', 'faturamento', 'estorno'] },
   sessaoId: { type: Schema.Types.ObjectId, required: true },
   codigoTuss: { type: String, match: codigoTuss22, required: realizacaoObrigatoria },
   dataRealizacao: { ...dia, required: realizacaoObrigatoria },

@@ -13,6 +13,12 @@ export const competenciaBR = mes => mes.split('-').reverse().join('/');
 export const erroTiss = (erro, alternativa) => erro?.response?.data?.message || alternativa;
 export const codigoErro = erro => erro?.response?.data?.code;
 
+export function nomeAtendimento(convenio) {
+  if (!convenio) return 'Particular';
+  const procedimento = convenio.procedimentoNome || `TUSS ${convenio.codigoTuss}`;
+  return ['Convênio', convenio.nome, procedimento].filter(Boolean).join(' · ');
+}
+
 function comparar(texto) {
   return (texto ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase('pt-BR');
 }

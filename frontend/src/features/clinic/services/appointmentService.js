@@ -21,7 +21,7 @@ export const rescheduleAppointment = async (appointmentId, appointmentDate) => {
   return response.data;
 };
 
-export const updateAppointmentStatus = async (appointmentId, status) => {
-  const response = await api.patch(`/api/appointments/${appointmentId}/status`, { status });
+export const updateAppointmentStatus = async (appointmentId, status, { estornarExecucaoId, horarioRealizado } = {}) => {
+  const response = await api.patch(`/api/appointments/${appointmentId}/status`, { status, estornarExecucaoId, horarioRealizado });
   return response.data;
 };

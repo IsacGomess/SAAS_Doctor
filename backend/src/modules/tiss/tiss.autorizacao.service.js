@@ -1,4 +1,4 @@
-const { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } = require('node:crypto');
+const { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID } = require('node:crypto');
 const { Types } = require('mongoose');
 const Patient = require('../patients/patient.model.js');
 const User = require('../users/user.model.js');
@@ -7,8 +7,9 @@ const { diaDaAgenda } = require('../appointments/appointment.horarios.js');
 const { buscarSolicitanteExterno } = require('./tiss.solicitantes.js');
 const { numeroRegistroParaTiss } = require('../users/user.credenciais.js');
 const { AutorizacaoTiss } = require('./tiss.autorizacao.model.js');
-const { OperadoraTiss } = require('./tiss.models.js');
-const { consultarCodigosTuss, resolverCoberturaVigente, consultarTarifa, tarifaValida } = require('./tiss.config.service.js');
+const { OperadoraTiss, ContratoTissVersao } = require('./tiss.models.js');
+const { consultarCodigosTuss, resolverCoberturaVigente, consultarTarifa, tarifaValida, revisaoNaData } = require('./tiss.config.service.js');
+const { idDaOrigem } = require('../patients/execucao.service.js');
 const { consultarExecucao, identificarOrigensAtivas, revalidarAssinatura } = require('./tiss.assistencial.service.js');
 const { ErroTiss, verificarIndicesUnicos } = require('./tiss.service.js');
 const { gravarComGuarda } = require('./tiss.emissao.guarda.js');
@@ -97,9 +98,13 @@ function dadosEvento(evento) {
   return {
     sessaoId: String(sessaoId), tipo, referencia, codigoTuss, dataRealizacao, coberturaVersao, contratoVersao, catalogoTussVersao,
     ...(origemAssistencial ? { origemAssistencial: {
-      evolucaoId: String(origemAssistencial.evolucaoId), itemId: String(origemAssistencial.itemId),
+      ...(origemAssistencial.execucaoId ? {
+        execucaoId: String(origemAssistencial.execucaoId), confirmadaEm: origemAssistencial.confirmadaEm,
+        confirmadaPor: String(origemAssistencial.confirmadaPor)
+      } : { evolucaoId: String(origemAssistencial.evolucaoId), assinadaEm: origemAssistencial.assinadaEm }),
+      itemId: String(origemAssistencial.itemId),
       executanteId: String(origemAssistencial.executanteId), agendamentoId: origemAssistencial.agendamentoId ? String(origemAssistencial.agendamentoId) : null,
-      assinadaEm: origemAssistencial.assinadaEm, horaInicial: origemAssistencial.horaInicial ?? null, horaFinal: origemAssistencial.horaFinal ?? null
+      horaInicial: origemAssistencial.horaInicial ?? null, horaFinal: origemAssistencial.horaFinal ?? null
     } } : {}),
     ...dadosAto(auditoria)
   };
@@ -138,9 +143,16 @@ function estadoDasSessoes(doc, detalhar = false) {
       procedimento.disponiveis -= 1;
     } else {
       const sessao = sessoes.get(sessaoId);
-      sessao[tipo] = registro;
       const procedimento = procedimentos.get(sessao.codigoTuss);
-      procedimento[tipo === 'comprovacao' ? 'comprovadas' : 'faturadas'] += 1;
+      if (tipo === 'estorno') {
+        procedimento.realizadas -= 1;
+        procedimento.disponiveis += 1;
+        if (sessao.comprovacao) procedimento.comprovadas -= 1;
+        sessoes.delete(sessaoId);
+      } else {
+        sessao[tipo] = registro;
+        procedimento[tipo === 'comprovacao' ? 'comprovadas' : 'faturadas'] += 1;
+      }
     }
   }
   return { procedimentos, sessoes };
@@ -212,7 +224,8 @@ async function listarFilaFaturamento(clinicaId, { pacienteId, cursor, limite }) 
       const origem = eventosRealizacao.get(sessao.id);
       if (!origem) continue;
       origens.push({
-        evolucaoId: String(origem.evolucaoId), assinadaEm: origem.assinadaEm,
+        ...(origem.execucaoId ? { execucaoId: String(origem.execucaoId), confirmadaEm: origem.confirmadaEm }
+          : { evolucaoId: String(origem.evolucaoId), assinadaEm: origem.assinadaEm }),
         executanteId: String(origem.executanteId), pacienteId: String(doc.pacienteId)
       });
     }
@@ -223,11 +236,23 @@ async function listarFilaFaturamento(clinicaId, { pacienteId, cursor, limite }) 
   const pacientesIds = [...new Set(grupos.map(({ doc }) => String(doc.pacienteId)))];
   const profissionaisIds = [...new Set([...grupos.flatMap(({ doc }) => doc.solicitanteId ? [String(doc.solicitanteId)] : []), ...origens.map(doc => doc.executanteId)])];
   const operadorasIds = [...new Set(grupos.map(({ doc }) => String(doc.operadoraId)))];
+  const porContratoData = new Map();
+  for (const { doc, sessoes, eventosRealizacao } of grupos) {
+    for (const sessao of sessoes) {
+      if (!eventosRealizacao.get(sessao.id)?.execucaoId) continue;
+      const chave = JSON.stringify([doc.codigoContrato, sessao.dataRealizacao]);
+      if (!porContratoData.has(chave)) porContratoData.set(chave, { codigo: doc.codigoContrato, data: sessao.dataRealizacao });
+    }
+  }
   const [pacientes, profissionais, operadoras, ativas] = await Promise.all([
     Patient.find({ clinicaId, _id: { $in: pacientesIds } }).select('name').read('primary').lean(),
     User.find({ clinicaId, _id: { $in: profissionaisIds } }).select('name').read('primary').lean(),
     OperadoraTiss.find({ _id: { $in: operadorasIds } }).select('nome').read('primary').lean(),
-    identificarOrigensAtivas(clinicaId, origens)
+    identificarOrigensAtivas(clinicaId, origens),
+    Promise.all([...porContratoData].map(async ([chave, { codigo, data }]) => {
+      const contrato = await revisaoNaData(ContratoTissVersao, { clinicaId, codigo }, data, { select: 'ativo vigencia regras' });
+      porContratoData.set(chave, contrato?.regras);
+    }))
   ]);
   const nomes = (docs, campo) => new Map(docs.map(doc => [String(doc._id), doc[campo]]));
   const porPaciente = nomes(pacientes, 'name');
@@ -247,8 +272,10 @@ async function listarFilaFaturamento(clinicaId, { pacienteId, cursor, limite }) 
         const executanteId = origem ? String(origem.executanteId) : null;
         const pendencias = [];
         if (!pacienteNome) pendencias.push('TISS_PACIENTE_NAO_ENCONTRADO');
-        if (origem && !ativas.has(String(origem.evolucaoId))) pendencias.push('TISS_EXECUCAO_ORIGEM_INATIVA');
-        if (!origem && !sessao.comprovacao) pendencias.push('TISS_COMPROVACAO_NECESSARIA');
+        if (origem && !ativas.has(idDaOrigem(origem))) pendencias.push('TISS_EXECUCAO_ORIGEM_INATIVA');
+        const regras = porContratoData.get(JSON.stringify([doc.codigoContrato, sessao.dataRealizacao]));
+        if ((!origem || regras?.exigirComprovacao) && !sessao.comprovacao) pendencias.push('TISS_COMPROVACAO_NECESSARIA');
+        if (regras?.exigirAssinaturaDigital) pendencias.push('TISS_ASSINATURA_DIGITAL_NECESSARIA');
         return {
           id: sessao.id, codigoTuss: sessao.codigoTuss, dataRealizacao: sessao.dataRealizacao, comprovada: Boolean(sessao.comprovacao),
           executanteId, executanteNome: porProfissional.get(executanteId) ?? null, origem: sessao.origem, pendencias,
@@ -267,7 +294,7 @@ async function consultarAutorizacao(clinicaId, id, { data = hoje() }) {
   const registros = assistenciais.map(sessao => ({ ...sessao.realizacao.origemAssistencial, pacienteId: dados.pacienteId }));
   const ativas = await identificarOrigensAtivas(clinicaId, registros);
   for (const sessao of assistenciais) {
-    if (!ativas.has(sessao.realizacao.origemAssistencial.evolucaoId)) sessao.pendenciaOrigem = 'TISS_EXECUCAO_ORIGEM_INATIVA';
+    if (!ativas.has(idDaOrigem(sessao.realizacao.origemAssistencial))) sessao.pendenciaOrigem = 'TISS_EXECUCAO_ORIGEM_INATIVA';
   }
   const emissoes = new Map((doc.emissoes ?? []).map(item => [String(item.sessaoId), item]));
   for (const sessao of dados.sessoes) {
@@ -275,6 +302,15 @@ async function consultarAutorizacao(clinicaId, id, { data = hoje() }) {
     if (emissao) sessao.emissao = { id: String(emissao.emissaoId), numeroGuia: emissao.numeroGuia };
   }
   return dados;
+}
+
+async function saldoPlanejado({ clinicaId, pacienteId }, { autorizacaoId, codigoCobertura, codigoTuss }, data, sessaoMongo) {
+  const doc = await registroPor({ clinicaId, pacienteId, _id: autorizacaoId, codigoCobertura }, undefined, sessaoMongo);
+  if (!doc || doc.dispensada) return null;
+  const procedimento = resumo(doc, data, false).procedimentos.find(item => item.codigoTuss === codigoTuss);
+  if (!procedimento) return null;
+  const { autorizadas, realizadas, faturadas, disponiveis } = procedimento;
+  return { autorizadas, realizadas, faturadas, disponiveis };
 }
 
 async function exigirCodigos(versao, inicio, codigos) {
@@ -383,7 +419,7 @@ async function prepararEvento(doc, tipo, entrada) {
   }
   if (sessao.origem === 'assistencial') {
     const realizacao = doc.eventos.find(item => item.tipo === 'realizacao' && String(item.sessaoId) === entrada.sessaoId);
-    await consultarExecucao(String(doc.clinicaId), String(realizacao.origemAssistencial.evolucaoId));
+    await consultarExecucao(String(doc.clinicaId), idDaOrigem(realizacao.origemAssistencial));
   }
   return { sessaoId: entrada.sessaoId };
 }
@@ -449,51 +485,74 @@ function registrarSessao(contexto, id, tipo, entrada, opcoes) {
 
 function origemDaSessao(execucao, item) {
   return {
-    evolucaoId: execucao.evolucaoId, itemId: item.id, executanteId: execucao.executanteId,
-    agendamentoId: execucao.agendamentoId ?? undefined, assinadaEm: execucao.assinadaEm,
+    ...(execucao.execucaoId ? { execucaoId: execucao.execucaoId, confirmadaPor: execucao.confirmadaPor, confirmadaEm: execucao.confirmadaEm }
+      : { evolucaoId: execucao.evolucaoId, assinadaEm: execucao.assinadaEm }),
+    itemId: item.id, executanteId: execucao.executanteId, agendamentoId: execucao.agendamentoId ?? undefined,
     horaInicial: item.horaInicial ?? undefined, horaFinal: item.horaFinal ?? undefined
   };
 }
 
-function registrarSessaoAssistencial(contexto, id, entrada) {
-  const { evolucaoId, itemId } = entrada;
-  const referencia = evolucaoId + ':' + itemId;
+function registrarSessaoAssistencial(contexto, id, entrada, sessaoMongo) {
+  if (entrada.execucaoId && !sessaoMongo) {
+    return gravarComGuarda(contexto.clinicaId, sessao => registrarSessaoAssistencial(contexto, id, entrada, sessao), { exigeTransacao: true });
+  }
+  const { itemId } = entrada;
+  const origemId = idDaOrigem(entrada);
+  const referencia = origemId + ':' + itemId;
   return registrarSessao(contexto, id, 'realizacao', { ...entrada, referencia }, {
-    operacao: 'realizacao_assistencial',
+    operacao: 'realizacao_assistencial', sessaoMongo,
     prefixos: [...prefixosReferencia.realizacao, 'execucao:assistencial:'],
     async preparar(doc) {
-      const execucao = await consultarExecucao(contexto.clinicaId, evolucaoId);
+      const execucao = await consultarExecucao(contexto.clinicaId, origemId, sessaoMongo);
+      if (Boolean(entrada.execucaoId) !== Boolean(execucao.execucaoId)) {
+        throw new ErroTiss(404, 'TISS_EXECUCAO_NAO_ENCONTRADA', 'Execução indisponível para esta origem.');
+      }
       if (execucao.pacienteId !== String(doc.pacienteId)) {
         throw new ErroTiss(422, 'TISS_EXECUCAO_PACIENTE_DIVERGENTE', 'A execução deve pertencer ao paciente da autorização.');
       }
       const item = execucao.itens.find(item => item.id === itemId);
       if (!item) throw new ErroTiss(404, 'TISS_EXECUCAO_ITEM_NAO_ENCONTRADO', 'Item de execução indisponível.');
+      if (execucao.execucaoId) {
+        const agenda = await Appointment.findOne({ _id: execucao.agendamentoId, clinicaId: contexto.clinicaId })
+          .select('convenio.codigoCobertura').session(sessaoMongo).read('primary').lean();
+        if (agenda?.convenio?.codigoCobertura !== doc.codigoCobertura) {
+          throw new ErroTiss(422, 'TISS_EXECUCAO_COBERTURA_DIVERGENTE', 'A autorização deve pertencer à cobertura do atendimento.');
+        }
+      }
       const evento = await confirmarRealizacao(doc, {
         codigoTuss: item.codigoTuss, dataRealizacao: execucao.dataRealizacao
       }, estadoDasSessoes(doc));
-      await revalidarAssinatura(contexto.clinicaId, execucao);
+      if (!execucao.execucaoId) await revalidarAssinatura(contexto.clinicaId, execucao, sessaoMongo);
       return { ...evento, origemAssistencial: origemDaSessao(execucao, item) };
     }
   });
 }
 
-async function registrarSessaoDispensada(contexto, { evolucaoId, itemId, requestId }) {
+async function registrarSessaoDispensada(contexto, entrada, sessaoMongo) {
+  if (entrada.execucaoId && !sessaoMongo) {
+    return gravarComGuarda(contexto.clinicaId, sessao => registrarSessaoDispensada(contexto, entrada, sessao), { exigeTransacao: true });
+  }
+  const { itemId } = entrada;
+  const origemId = idDaOrigem(entrada);
   await verificarIndicesUnicos(AutorizacaoTiss);
-  const referencia = evolucaoId + ':' + itemId;
+  const referencia = origemId + ':' + itemId;
   const chaveOrigem = 'execucao:assistencial:' + referencia;
-  const { ato, clinicaId } = pedido(contexto, 'dispensa', referencia, { evolucaoId, itemId, requestId });
+  const { ato, clinicaId } = pedido(contexto, 'dispensa', referencia, entrada);
   const filtro = { clinicaId, chavesUnicas: chaveOrigem };
   const repetir = doc => {
     if (!doc.dispensada) throw referenciaDuplicada();
     if (doc.auditoria?.chave === ato.chave) conferirRepeticao(doc.auditoria, ato);
     return { criado: false, dados: dadosAutorizacao(doc) };
   };
-  const mesmoPedido = await registroPor({ clinicaId, chavesUnicas: ato.chave });
+  const mesmoPedido = await registroPor({ clinicaId, chavesUnicas: ato.chave }, undefined, sessaoMongo);
   if (mesmoPedido) return repetir(mesmoPedido);
-  const anterior = await registroPor(filtro);
+  const anterior = await registroPor(filtro, undefined, sessaoMongo);
   if (anterior) return repetir(anterior);
 
-  const execucao = await consultarExecucao(clinicaId, evolucaoId);
+  const execucao = await consultarExecucao(clinicaId, origemId, sessaoMongo);
+  if (Boolean(entrada.execucaoId) !== Boolean(execucao.execucaoId)) {
+    throw new ErroTiss(404, 'TISS_EXECUCAO_NAO_ENCONTRADA', 'Execução indisponível para esta origem.');
+  }
   const item = execucao.itens.find(linha => linha.id === itemId);
   if (!item || !execucao.agendamentoId) {
     throw new ErroTiss(422, 'TISS_DISPENSA_SEM_ORIGEM', 'A dispensa exige um item confirmado e agendamento correspondente.');
@@ -514,14 +573,14 @@ async function registrarSessaoDispensada(contexto, { evolucaoId, itemId, request
     throw new ErroTiss(422, 'TISS_AUTORIZACAO_NECESSARIA', 'O contrato exige uma autorização para a sessão.');
   }
   await exigirSolicitante(clinicaId, plano.solicitanteId);
-  await revalidarAssinatura(clinicaId, execucao);
+  if (!execucao.execucaoId) await revalidarAssinatura(clinicaId, execucao, sessaoMongo);
   // Referência interna para manter o índice da coleção. Dispensas não levam dados de autorização no XML.
   const numeroGuia = 'D' + createHash('sha256').update(referencia).digest('hex').slice(0, 19);
   const versoes = {
     coberturaVersao: cobertura.versao, contratoVersao: contrato.versao, catalogoTussVersao: tarifa.catalogoTussVersao
   };
   try {
-    const doc = await AutorizacaoTiss.create({
+    const dados = {
       ...versoes, clinicaId, pacienteId: execucao.pacienteId, solicitanteId: plano.solicitanteId,
       operadoraId: contrato.operadoraId, codigoPrestador: contrato.codigoPrestador,
       codigoCobertura: cobertura.codigo, codigoContrato: contrato.codigo, numeroGuia, dispensada: true,
@@ -532,17 +591,39 @@ async function registrarSessaoDispensada(contexto, { evolucaoId, itemId, request
         ...versoes, tipo: 'realizacao', sessaoId: new Types.ObjectId(), referencia, codigoTuss: item.codigoTuss,
         dataRealizacao: data, auditoria: ato, origemAssistencial: origemDaSessao(execucao, item)
       }]
-    });
+    };
+    const doc = sessaoMongo ? (await AutorizacaoTiss.create([dados], { session: sessaoMongo }))[0] : await AutorizacaoTiss.create(dados);
     return { criado: true, dados: dadosAutorizacao(doc) };
   } catch (erro) {
-    if (erro.code !== 11000) throw erro;
+    if (erro.code !== 11000 || sessaoMongo) throw erro;
     const existente = await registroPor({ clinicaId, chavesUnicas: ato.chave }) ?? await registroPor(filtro);
     if (existente) return repetir(existente);
     throw referenciaDuplicada();
   }
 }
 
+async function estornarSessaoDaAgenda(contexto, execucao, sessaoMongo) {
+  const referencia = execucao.execucaoId + ':' + execucao.itens[0].id;
+  const doc = await registroPor({
+    clinicaId: contexto.clinicaId, chavesUnicas: 'execucao:assistencial:' + referencia
+  }, undefined, sessaoMongo);
+  if (!doc) return;
+  const evento = doc.eventos.find(item => item.tipo === 'realizacao' && item.referencia === referencia);
+  if (!evento) throw new ErroTiss(409, 'TISS_SESSAO_ESTADO', 'A origem da sessão precisa ser conferida pelo faturamento.');
+  const sessaoId = String(evento.sessaoId);
+  return gravarSessao(contexto, String(doc._id), 'estorno', { sessaoId, referencia, requestId: randomUUID() }, {
+    sessaoMongo,
+    async preparar(atual) {
+      const sessao = estadoDasSessoes(atual).sessoes.get(sessaoId);
+      if (!sessao || sessao.faturamento || atual.emissoes?.some(item => String(item.sessaoId) === sessaoId)) {
+        throw new ErroTiss(409, 'TISS_SESSAO_ESTORNO_INDISPONIVEL', 'Uma confirmação faturada ou já estornada não pode ser corrigida pela agenda.');
+      }
+      return { sessaoId };
+    }
+  });
+}
+
 module.exports = {
-  listarAutorizacoes, listarFilaFaturamento, consultarAutorizacao, criarAutorizacao, registrarSessao, registrarSessaoAssistencial,
-  estadoDasSessoes, lerSenhaAutorizacao, exigirSolicitante, credenciaisDoMembro, registrarSessaoDispensada
+  listarAutorizacoes, listarFilaFaturamento, consultarAutorizacao, saldoPlanejado, criarAutorizacao, registrarSessao, registrarSessaoAssistencial,
+  estadoDasSessoes, lerSenhaAutorizacao, exigirSolicitante, credenciaisDoMembro, registrarSessaoDispensada, estornarSessaoDaAgenda
 };

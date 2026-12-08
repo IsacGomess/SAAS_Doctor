@@ -23,7 +23,7 @@ function tocarGuarda(clinicaId, sessaoMongo) {
   });
 }
 
-async function gravarComGuarda(clinicaId, gravar) {
+async function gravarComGuarda(clinicaId, gravar, { exigeTransacao = false } = {}) {
   try {
     return await executarTransacaoEmissao(async sessaoMongo => {
       await tocarGuarda(clinicaId, sessaoMongo);
@@ -31,6 +31,9 @@ async function gravarComGuarda(clinicaId, gravar) {
     });
   } catch (erro) {
     if (erro.code !== 20) throw erro;
+    if (exigeTransacao) {
+      throw new ErroTiss(503, 'TISS_TRANSACAO_INDISPONIVEL', 'Esta operação exige transações MongoDB.');
+    }
     // Em modo standalone o fechamento é indisponível para todos os processos.
     const topologia = await mongoose.connection.db.admin().command({ hello: 1 });
     if (topologia.isWritablePrimary === true && !topologia.setName && !topologia.isreplicaset && !topologia.msg) {

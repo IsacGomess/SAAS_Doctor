@@ -12,7 +12,9 @@ export const capacidadesTiss = {
 };
 
 export const consultarContexto = signal => listar('/contexto', undefined, signal);
-export const consultarFila = (cursor, signal) => listar('/autorizacoes', { visao: 'faturamento', limite: 50, cursor }, signal);
+export const consultarFila = (cursor, signal) => listar('/autorizacoes', {
+  visao: 'faturamento', limite: 50, cursor, contexto: cursor ? undefined : '1'
+}, signal);
 export const consultarLotes = (cursor, signal) => listar('/lotes', { limite: 25, cursor }, signal);
 export const preverLotes = selecao => dados(api.post(base + '/lotes/previsao', { selecao }));
 export const fecharLotes = entrada => dados(api.post(base + '/lotes', entrada));

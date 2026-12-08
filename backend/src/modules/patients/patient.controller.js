@@ -1,6 +1,6 @@
 const { ZodError } = require('zod');
 const PatientService = require('./patient.service.js');
-const { profissionalPodeConfirmarExecucao } = require('./execucao.service.js');
+const { profissionalPodeConfirmarExecucao, buscarAgendamentoClinico } = require('./execucao.service.js');
 const Appointment = require('../appointments/appointment.model.js');
 const PatientCharge = require('./patient-financial.model.js');
 const {
@@ -304,6 +304,19 @@ exports.evolution = async (req, res) => {
       return res.status(403).json({ success: false, message: `É necessário cadastrar número de registro profissional na sua conta antes de registrar evoluções. Por favor, adicione seu número ${getRegistrationSettingsAreaText(req)}.` });
     }
 
+    if (evolutionData.agendamentoId) {
+      if (!evolutionData.evolutionText) {
+        return res.status(422).json({ success: false, message: 'Descreva a evolução clínica do atendimento.' });
+      }
+      const vinculoPermitido = profissionalPodeConfirmarExecucao(req.clinicaId, req.user) &&
+        String(patient.clinicaId) === String(req.clinicaId) &&
+        await buscarAgendamentoClinico({
+          clinicaId: req.clinicaId, pacienteId: evolutionData.patientId, executanteId: req.userId
+        }, evolutionData.agendamentoId).select('_id').lean();
+      if (!vinculoPermitido) {
+        return res.status(422).json({ success: false, message: 'Agendamento indisponível para este paciente e profissional.' });
+      }
+    }
     const newEvolution = await PatientService.createEvolution(evolutionData, req.userId, patient.clinicaId);
     return res.status(201).json({ success: true, message: 'Evolução registrada com sucesso', evolutions: newEvolution });
   } catch (error) {

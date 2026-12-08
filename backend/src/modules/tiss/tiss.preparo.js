@@ -128,14 +128,20 @@ async function prepararItem({ doc, sessao, dados, complemento, clinicaId, dia, l
   if (origem) {
     let execucao;
     try {
-      execucao = await ler.guardar(['execucao', origem.evolucaoId], () => obterExecucaoConvenio(clinicaId, origem.evolucaoId, sessaoMongo));
+      const origemId = origem.execucaoId ?? origem.evolucaoId;
+      execucao = await ler.guardar(['execucao', origemId], () => obterExecucaoConvenio(clinicaId, origemId, sessaoMongo));
     } catch (erro) {
       if (!(erro instanceof ErroExecucao)) throw erro;
       return pendencia('TISS_EXECUCAO_ORIGEM_INATIVA', 'origem');
     }
     const item = execucao.itens.find(item => item.id === origem.itemId);
+    const mesmaConfirmacao = origem.execucaoId
+      ? execucao.confirmadaEm?.getTime() === new Date(origem.confirmadaEm).getTime() &&
+        execucao.confirmadaPor === origem.confirmadaPor && execucao.executanteId === origem.executanteId &&
+        execucao.agendamentoId === origem.agendamentoId && item?.horaInicial === origem.horaInicial && item?.horaFinal === origem.horaFinal
+      : execucao.assinadaEm?.getTime() === new Date(origem.assinadaEm).getTime();
     if (!item || execucao.pacienteId !== String(doc.pacienteId) || execucao.dataRealizacao !== dataRealizacao ||
-      item.codigoTuss !== codigoTuss || execucao.assinadaEm.getTime() !== new Date(origem.assinadaEm).getTime()) {
+      item.codigoTuss !== codigoTuss || !mesmaConfirmacao) {
       return pendencia('TISS_EXECUCAO_ORIGEM_INATIVA', 'origem');
     }
   }

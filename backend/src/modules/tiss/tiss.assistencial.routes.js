@@ -17,9 +17,9 @@ function criarRotasAssistenciais() {
     leitura(res, await listarExecucoesPendentes(req.tiss.clinicaId, validar(filtros, req.query)));
   });
   routes.post('/:evolucaoId/dispensa', validateOrigin, doubleCsrfProtection, async (req, res) => {
-    const evolucaoId = validar(id, req.params.evolucaoId);
-    const entrada = validar(z.strictObject({ itemId: id, requestId }), req.body);
-    escrita(res, await registrarSessaoDispensada(req.tiss, { evolucaoId, ...entrada }));
+    const origemId = validar(id, req.params.evolucaoId);
+    const { origemAgenda, ...entrada } = validar(z.strictObject({ itemId: id, requestId, origemAgenda: z.literal(true).optional() }), req.body);
+    escrita(res, await registrarSessaoDispensada(req.tiss, { [origemAgenda ? 'execucaoId' : 'evolucaoId']: origemId, ...entrada }));
   });
   routes.get('/:evolucaoId', async (req, res) => {
     leitura(res, await consultarExecucao(req.tiss.clinicaId, validar(id, req.params.evolucaoId)));

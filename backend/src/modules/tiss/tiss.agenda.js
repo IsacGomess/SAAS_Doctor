@@ -26,8 +26,8 @@ async function validarPlanoConvenio({ clinicaId, usuarioId }, pacienteId, data, 
   if (!capacidades.includes(CAPACIDADES_TISS.leitura) || !capacidades.includes(CAPACIDADES_TISS.autorizacoes)) {
     throw new ErroTiss(403, 'TISS_ACESSO_NEGADO', 'A seleção de convênio requer permissão de autorizações.');
   }
-  const { contrato } = await resolverCoberturaVigente(clinicaId, pacienteId, plano.codigoCobertura, data);
-  const tarifa = await consultarTarifa(clinicaId, contrato.codigo, data, plano.codigoTuss);
+  const { cobertura, contrato } = await resolverCoberturaVigente(clinicaId, pacienteId, plano.codigoCobertura, data);
+  const tarifa = await consultarTarifa(clinicaId, contrato.codigo, data, plano.codigoTuss, { incluirTermo: true });
   if (!plano.autorizacaoId && tarifa.exigeAutorizacao) {
     throw new ErroTiss(422, 'TISS_AUTORIZACAO_NECESSARIA', 'Selecione uma autorização válida para o procedimento.');
   }
@@ -39,6 +39,11 @@ async function validarPlanoConvenio({ clinicaId, usuarioId }, pacienteId, data, 
   } else {
     await exigirSolicitante(clinicaId, plano.solicitanteId);
   }
+  const convenio = cobertura.convenioId && await Convenio.findOne({ clinicaId, _id: cobertura.convenioId })
+    .select('nome').read('primary').lean();
+  const operadora = !convenio?.nome && await OperadoraTiss.findOne({ _id: contrato.operadoraId })
+    .select('nome').read('primary').lean();
+  return { operadoraId: contrato.operadoraId, nome: convenio?.nome ?? operadora?.nome, procedimentoNome: tarifa.termo };
 }
 
 async function consultarPlanejamento(clinicaId, pacienteId, data) {

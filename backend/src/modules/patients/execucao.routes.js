@@ -35,10 +35,14 @@ async function atenderExecucao(req, res) {
       return res.json({ success: true, data: dados });
     }
     const { criado, dados } = await confirmarExecucao(contexto, { pacienteId, evolucaoId }, entrada.data);
-    res.status(criado ? 201 : 200).json({ success: true, data: dados });
-    if (dados.modalidade === 'convenio' && dados.agendamentoId && process.env.TISS_ENABLED === 'true') {
-      void encaminharExecucaoPlanejada(contexto, dados).catch(() => console.error('[TISS] Falha ao consultar o planejamento da execução.'));
+    if (dados.modalidade === 'convenio' && !dados.execucaoId && process.env.TISS_ENABLED === 'true') {
+      const pendencias = dados.agendamentoId ? await encaminharExecucaoPlanejada(contexto, dados).catch(() => {
+        console.error('[TISS] Falha ao consultar o planejamento da execução.');
+        return ['O envio está pendente. A equipe de faturamento pode tentar novamente na fila.'];
+      }) : ['A equipe de faturamento deve vincular a execução à autorização aplicável.'];
+      dados.encaminhamento = { pendencias };
     }
+    return res.status(criado ? 201 : 200).json({ success: true, data: dados });
   } catch (error) {
     if (error instanceof ErroExecucao) {
       return res.status(error.status).json({ success: false, code: error.code, message: error.message });

@@ -119,10 +119,11 @@ export function FilaTiss({ podeBaixar, podeComprovar, abrirLotes, abrirContrato 
     ...guia, sessoes: guia.sessoes.map(sessao => comprovadas.has(sessao.id) ? { ...sessao, comprovada: true,
       pendencias: sessao.pendencias.filter(code => code !== 'TISS_COMPROVACAO_NECESSARIA') } : sessao)
   }));
-  const operadoras = opcoes(new Map(itens.map(guia => [guia.operadoraId, guia.operadoraNome])));
-  const profissionais = opcoes(new Map(itens.flatMap(guia => [
+  const contextoFila = fila.dados?.contexto;
+  const operadoras = opcoes(new Map([...(contextoFila?.operadoras ?? []), ...itens.map(guia => [guia.operadoraId, guia.operadoraNome])]));
+  const profissionais = opcoes(new Map([...(contextoFila?.profissionais ?? []), ...itens.flatMap(guia => [
     [guia.solicitanteId, guia.solicitanteNome], ...guia.sessoes.map(sessao => [sessao.executanteId, sessao.executanteNome])
-  ])));
+  ])]));
   const visiveis = filtrarFila(itens, filtros, conferidas);
   const pendencias = (guia, sessao) => pendenciasDaSessao(conferidas, guia.id, sessao);
   const aceitas = (guia, sessao) => !pendencias(guia, sessao).length;
@@ -254,7 +255,7 @@ export function FilaTiss({ podeBaixar, podeComprovar, abrirLotes, abrirContrato 
         <button className="tiss-acao tiss-icone" aria-label="Atualizar atendimentos" title="Atualizar atendimentos"
           onClick={atualizar} disabled={fila.carregando || carregandoMais || ocupada}><Icone nome="arrow-clockwise" /></button>
       </header>
-      {podeComprovar && <ExecucoesPendentesTiss key={atualizacao} aoVincular={fila.recarregar} />}
+      {podeComprovar && <ExecucoesPendentesTiss key={atualizacao} aoVincular={fila.recarregar} filtros={filtros} />}
       <Filtros valores={filtros} mudar={(chave, valor) => setFiltros(atual => ({ ...atual, [chave]: valor }))}
         operadoras={operadoras} profissionais={profissionais} />
       <div className="tiss-fila-toolbar">
@@ -266,6 +267,7 @@ export function FilaTiss({ podeBaixar, podeComprovar, abrirLotes, abrirContrato 
         </div>
         <button type="button" className="tiss-acao" disabled={!visiveis.some(guia => guia.sessoes.some(sessao => aceitas(guia, sessao)))}
           onClick={() => alterarSelecao(visiveis, true)}><Icone nome="check2-all" /> Selecionar elegíveis</button>
+        {temFiltro && <button type="button" className="tiss-acao" onClick={() => setFiltros(filtrosVazios)}>Limpar filtros</button>}
       </div>
       {noticia && <Aviso tom={noticia.tom}>{noticia.texto}</Aviso>}
       {fila.carregando && <Estado titulo="Carregando atendimentos" carregando />}
@@ -273,9 +275,11 @@ export function FilaTiss({ podeBaixar, podeComprovar, abrirLotes, abrirContrato 
         acao={<button className="tiss-acao" onClick={atualizar}>Tentar novamente</button>}>
         {erroTiss(fila.erro, 'Confira a conexão e tente novamente.')}
       </Estado>}
-      {!fila.carregando && !fila.erro && !visiveis.length && <Estado titulo={temFiltro ? 'Nenhum atendimento neste recorte' : 'Nenhum atendimento a faturar'}
-        acao={temFiltro && <button className="tiss-acao" onClick={() => setFiltros(filtrosVazios)}>Limpar filtros</button>}>
-        {cursor ? 'Carregue mais atendimentos para ampliar a busca.' : temFiltro ? 'Ajuste os filtros para pesquisar novamente.' : 'As sessões disponíveis aparecem nesta fila.'}
+      {!fila.carregando && !fila.erro && !visiveis.length && <Estado titulo={temFiltro ? 'Nenhum atendimento neste recorte' : 'Nenhum atendimento a faturar'}>
+        {cursor ? 'Carregue mais atendimentos para ampliar a busca.' : temFiltro ? 'Ajuste os filtros para pesquisar novamente.'
+          : contextoFila?.temExecucoesConvenio ? 'Confira as execuções aguardando vínculo e os lotes já gerados.'
+          : contextoFila?.temAgendamentosConvenio ? 'Há agendamentos por convênio, mas nenhuma execução clínica confirmada.'
+          : 'Nenhum agendamento por convênio ou execução de convênio foi registrado.'}
       </Estado>}
       {visiveis.length > 0 && <div role="table" aria-label="Atendimentos carregados" className="tiss-tabela">
         <div role="row" className="tiss-colunas">

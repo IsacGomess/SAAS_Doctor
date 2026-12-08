@@ -2,8 +2,10 @@ const Appointment = require('./appointment.model.js');
 const mongoose = require('mongoose');
 const Patient = require('../patients/patient.model.js');
 const PatientService = require('../patients/patient.service.js');
+const { ExecucaoAssistencial } = require('../patients/execucao.model.js');
 const User = require('../users/user.model.js');
 const { validarPlanoConvenio } = require('../tiss/tiss.agenda.js');
+const completarNomesDeAgenda = require('../tiss/tiss.agenda.nomes.js');
 const escreverNaAgenda = require('./appointment.guarda.js');
 const {
     fusoHorario, duracaoMinutos, erroAgenda, interpretarDataAgendamento, diaDaAgenda,
@@ -115,9 +117,11 @@ class AppointmentService {
             : [initialDate];
 
         const uniqueDates = this.normalizeUniqueDates(generatedDates);
+        const resumos = new Map();
         if (appointmentData.convenio) {
             for (const data of uniqueDates) {
-                await validarPlanoConvenio({ clinicaId, usuarioId: userId }, appointmentData.patientId, diaDaAgenda(data), appointmentData.convenio);
+                const resumo = await validarPlanoConvenio({ clinicaId, usuarioId: userId }, appointmentData.patientId, diaDaAgenda(data), appointmentData.convenio);
+                resumos.set(data.getTime(), resumo);
             }
         }
 
@@ -128,7 +132,9 @@ class AppointmentService {
             clinicaId: clinicaId || null,
             appointmentDate,
             notes: appointmentData.notes,
-            ...(appointmentData.convenio ? { convenio: { ...appointmentData.convenio, planejadoPor: userId } } : {}),
+            ...(appointmentData.convenio ? {
+                convenio: { ...appointmentData.convenio, ...resumos.get(appointmentDate.getTime()), planejadoPor: userId }
+            } : {}),
             status: 'agendado',
             recurrenceSeriesId,
             recurrencePattern: isRecurring ? 'weekly' : 'none'
@@ -162,10 +168,11 @@ class AppointmentService {
         return escreverNaAgenda(userId, clinicaId, async sessao => {
             const filter = { ...this.buildAppointmentScopeFilter(userId, clinicaId), _id: appointmentId };
             const appointment = await Appointment.findOne(filter)
-                .select('patientId profissionalId appointmentDate durationMinutes status convenio')
+                .select('patientId profissionalId appointmentDate durationMinutes status convenio execucaoAgendaId')
                 .session(sessao ?? null).lean();
 
             if (!appointment) return null;
+            if (appointment.execucaoAgendaId) throw erroAgenda(409, 'Corrija a confirmação antes de remarcar este atendimento.');
             if (appointment.convenio) {
                 await validarPlanoConvenio({ clinicaId, usuarioId: userId }, appointment.patientId, diaDaAgenda(newDate), appointment.convenio);
             }
@@ -213,17 +220,27 @@ class AppointmentService {
             .populate({ path: 'patientId', match: pacientesDaAgenda, select: 'name cpf phone' })
             .populate({ path: 'profissionalId', match: { clinicaId: clinicaId || null }, select: 'name' })
             .sort({ appointmentDate: 1 });
-        return appointments.map(documento => {
+        const agendas = appointments.map(documento => {
             const agenda = documento.toObject();
             return {
                 ...agenda, profissionalId: documento.populated('profissionalId') ?? agenda.profissionalId,
                 profissionalNome: agenda.profissionalId?.name ?? null
             };
         });
+        await completarNomesDeAgenda(clinicaId, agendas).catch(() => {});
+        if (clinicaId && agendas.length) {
+            const realizadas = await ExecucaoAssistencial.distinct('agendamentoId', {
+                clinicaId, agendamentoId: { $in: agendas.map(item => item._id) }
+            }).read('primary');
+            const confirmadas = new Set(realizadas.map(String));
+            for (const agenda of agendas) agenda.execucaoConfirmada = confirmadas.has(String(agenda._id));
+        }
+        return agendas;
     }
 
     async updateStatus(appointmentId, status, userId, clinicaId) {
         const filtro = { _id: appointmentId, ...this.buildAppointmentScopeFilter(userId, clinicaId) };
+        if (clinicaId && status !== 'atendido') filtro.execucaoAgendaId = { $exists: false };
         if (status === 'cancelado') {
             return Appointment.findOneAndUpdate(filtro, { $set: { status } }, { returnDocument: 'after' });
         }

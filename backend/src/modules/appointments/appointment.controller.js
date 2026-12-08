@@ -1,4 +1,5 @@
 const AppointmentService = require('./appoint.service.js');
+const atualizarRealizacao = require('./appointment.realizacao.js');
 const User = require('../users/user.model.js');
 // Importa os schemas do Passo 1
 const {
@@ -116,15 +117,21 @@ exports.reschedule = async (req, res, next) => {
 
 exports.updateStatus = async (req, res) => {
     // 🛡️ VALIDAÇÃO JUNTANDO PARAMS E BODY
-    const validation = updateStatusSchema.safeParse({ id: req.params.id, status: req.body.status });
+    const validation = updateStatusSchema.safeParse({
+        id: req.params.id, status: req.body.status, estornarExecucaoId: req.body.estornarExecucaoId, horarioRealizado: req.body.horarioRealizado
+    });
     if (!validation.success) {
         return res.status(400).json({ success: false, errors: validation.error.format() });
     }
 
     try {
-        const { id } = req.params;
-        const { status } = req.body;
-        
+        const { id, status, estornarExecucaoId, horarioRealizado } = validation.data;
+        if (status === 'atendido' || estornarExecucaoId) {
+            const escopo = { _id: id, ...AppointmentService.buildAppointmentScopeFilter(req.userId, req.clinicaId) };
+            const realizado = await atualizarRealizacao(escopo, { id: req.userId,
+                role: req.user.role, registroProf: req.user.registroProf }, estornarExecucaoId, horarioRealizado);
+            if (realizado) return res.json({ success: true, ...realizado });
+        }
         const updated = await AppointmentService.updateStatus(id, status, req.userId, req.clinicaId);
 
         if (!updated) {

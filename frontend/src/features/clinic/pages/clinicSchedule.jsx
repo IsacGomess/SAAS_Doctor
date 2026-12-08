@@ -12,6 +12,7 @@ import { capacidadesTiss, profissionaisDaAgenda } from '../../tiss/tissApi';
 import { useConsultaTiss } from '../../tiss/useConsultaTiss';
 import { ErroAcao, ErroCampo } from '../../tiss/ErrosFormulario';
 import { camposDaFalha, useErrosFormulario } from '../../tiss/useErrosFormulario';
+import { nomeAtendimento } from '../../tiss/selecaoTiss';
 
 const DEFAULT_CLINIC_AREA = 'Geral';
 const planoVazio = { codigoCobertura: '', codigoTuss: '', autorizacaoId: '', solicitanteId: '' };
@@ -27,6 +28,16 @@ const camposAgenda = {
 function useDisponibilidade(data, profissionalId) {
   const buscar = useCallback(signal => getAppointmentAvailability(data, profissionalId, signal), [data, profissionalId]);
   return useConsultaTiss(buscar, Boolean(data && profissionalId));
+}
+
+function DadosAtendimento({ atendimento, prontuario, resultado }) {
+  return <>
+    <small className="d-block text-muted">{nomeAtendimento(atendimento.convenio)}</small>
+    {atendimento.execucaoConfirmada && <small className="d-block text-success">Execução clínica confirmada</small>}
+    {resultado?.saldo && <small className="d-block" role="status">Sessões restantes: {resultado.saldo.disponiveis}</small>}
+    {resultado?.pendencias?.map(mensagem => <small key={mensagem} className="d-block text-danger" role="status">{mensagem}</small>)}
+    {prontuario && <Link className="small d-inline-block" to={prontuario}>Abrir prontuário</Link>}
+  </>;
 }
 
 function CampoHorario({ id, consulta, valor, mudar, atual, bloqueado, validacao }) {
@@ -189,6 +200,8 @@ const ClinicSchedule = () => {
   const [mensagemAgenda, setMensagemAgenda] = useState(null);
   const [falhaStatus, setFalhaStatus] = useState(null);
   const [atualizandoStatus, setAtualizandoStatus] = useState(null);
+  const [resultadoRealizacao, setResultadoRealizacao] = useState({});
+  const [horariosRealizados, setHorariosRealizados] = useState({});
   const validacao = useErrosFormulario();
   const { clinicArea, clinicaId, userId } = useAuth();
   const role = localStorage.getItem('role');
@@ -269,26 +282,34 @@ const ClinicSchedule = () => {
     }
   };
 
-  const handleStatusChange = async (appointmentId, newStatus) => {
+  const handleStatusChange = async (appointmentId, newStatus, { estornarExecucaoId, horarioRealizado } = {}) => {
     if (atualizandoStatus) return;
-    setAtualizandoStatus({ id: appointmentId, status: newStatus });
+    const acao = estornarExecucaoId ? 'estorno' : newStatus;
+    setAtualizandoStatus({ id: appointmentId, status: acao });
     setFalhaStatus(null);
     try {
-      await updateAppointmentStatus(appointmentId, newStatus);
-      atualizarAgenda();
+      const resultado = await updateAppointmentStatus(appointmentId, newStatus, { estornarExecucaoId, horarioRealizado });
+      if (resultado.pendencias) {
+        setResultadoRealizacao(atual => ({ ...atual, [appointmentId]: resultado }));
+        agenda.recarregar();
+      } else {
+        atualizarAgenda();
+      }
     } catch (erro) {
-      setFalhaStatus({ id: appointmentId, status: newStatus, texto: erro?.response?.data?.error || erro?.response?.data?.message ||
+      setFalhaStatus({ id: appointmentId, status: acao, texto: erro?.response?.data?.error || erro?.response?.data?.message ||
         'Não foi possível atualizar o agendamento. Tente novamente.' });
     } finally {
       setAtualizandoStatus(null);
     }
   };
 
-  function acaoStatus(id, status, classe, rotulo, rotuloOcupado) {
-    const emCurso = atualizandoStatus?.id === id && atualizandoStatus.status === status;
+  function acaoStatus(id, status, classe, rotulo, rotuloOcupado, detalhes) {
+    const acao = detalhes?.estornarExecucaoId ? 'estorno' : status;
+    const emCurso = atualizandoStatus?.id === id && atualizandoStatus.status === acao;
     return <>
-      {falhaStatus?.id === id && falhaStatus.status === status && <ErroAcao mensagem={falhaStatus.texto} />}
-      <button type="button" className={classe} disabled={Boolean(atualizandoStatus)} onClick={() => handleStatusChange(id, status)}>
+      {falhaStatus?.id === id && falhaStatus.status === acao && <ErroAcao mensagem={falhaStatus.texto} />}
+      <button type="button" className={classe} disabled={Boolean(atualizandoStatus)}
+        onClick={() => handleStatusChange(id, status, detalhes)}>
         {emCurso ? rotuloOcupado : rotulo}
       </button>
     </>;
@@ -379,6 +400,49 @@ const ClinicSchedule = () => {
     : { duration: 0.2, ease: 'easeOut' };
 
   const isTodaySelected = selectedDate === diaDaAgenda.format(new Date());
+  const prontuarioDo = appt => appt.patientId?._id &&
+    `/dashboard/patients/${appt.patientId._id}/history?agendamento=${appt._id}`;
+
+  function acoesDaAgenda(appt, mobile = false) {
+    const tamanho = mobile ? 'w-100' : 'btn-sm';
+    const classe = tom => `btn btn-outline-${tom} schedule-touch-btn ${tamanho}`;
+    const podeConfirmarConvenio = role === 'administrador' || (role !== 'recepcionista' &&
+      String(appt.profissionalId) === String(userId) && Boolean(localStorage.getItem('registroProf')?.trim()));
+    if (appt.execucaoAgendaId) {
+      return podeConfirmarConvenio && acaoStatus(appt._id, 'confirmado', classe('secondary'),
+        'Desfazer confirmação', 'Desfazendo…', { estornarExecucaoId: appt.execucaoAgendaId });
+    }
+    const inicio = new Date(appt.appointmentDate);
+    const fim = new Date(inicio.getTime() + (appt.durationMinutes || 30) * 60_000);
+    const horarioPadrao = { inicio: horaDaAgenda.format(inicio), fim: horaDaAgenda.format(fim) };
+    const horarioRealizado = horariosRealizados[appt._id];
+    const horario = horarioRealizado ?? horarioPadrao;
+    const hoje = diaDaAgenda.format(new Date());
+    const editarHorario = appt.convenio && podeConfirmarConvenio && !appt.execucaoConfirmada &&
+      appt.status !== 'cancelado' && selectedDate <= hoje;
+    const podeRegistrar = editarHorario && horario.inicio && horario.fim > horario.inicio &&
+      new Date(`${selectedDate}T${horario.fim}:00-03:00`) <= new Date();
+    return <>
+      {acaoStatus(appt._id, 'confirmado', classe('success'), 'Confirmar presença', 'Confirmando…')}
+      <button type="button" className={classe('secondary')} aria-haspopup="dialog" onClick={() => setAppointmentToReschedule(appt)}>Remarcar</button>
+      {(!appt.convenio || podeRegistrar) &&
+        acaoStatus(appt._id, 'atendido', classe('success'), 'Marcar como atendido', 'Salvando…', { horarioRealizado })}
+      {acaoStatus(appt._id, 'cancelado', classe('danger'), 'Cancelar Agendamento', 'Cancelando…')}
+      {editarHorario && <>
+        <small className="w-100 text-muted">{podeRegistrar
+          ? `Ao marcar como atendido, você confirma o procedimento das ${horario.inicio} às ${horario.fim}.`
+          : 'Para confirmar, informe um intervalo já realizado no dia do atendimento.'}</small>
+        <details className="w-100 small">
+          <summary>Informar um horário diferente do agendado</summary>
+          <div className="d-flex flex-wrap gap-2 mt-2">
+            {[['inicio', 'Início realizado'], ['fim', 'Fim realizado']].map(([campo, rotulo]) =>
+              <label key={campo}>{rotulo}<input type="time" className="form-control" value={horario[campo]}
+                onChange={e => setHorariosRealizados({ ...horariosRealizados, [appt._id]: { ...horario, [campo]: e.target.value } })} /></label>)}
+          </div>
+        </details>
+      </>}
+    </>;
+  }
 
   return (
     <div className="container-fluid pt-5 ps-1 pe-0 w-100 schedule-page">
@@ -591,10 +655,8 @@ const ClinicSchedule = () => {
                               </td>
                               <td>
                                 <div className="fw-bold text-dark">{appt.patientId?.name || 'Paciente Não Identificado'}</div>
+                                <DadosAtendimento atendimento={appt} prontuario={prontuarioDo(appt)} resultado={resultadoRealizacao[appt._id]} />
                                 {appt.profissionalNome && <small className="d-block text-muted">{appt.profissionalNome}</small>}
-                                {appt.convenio && appt.patientId?._id && <Link className="small"
-                                  to={`/dashboard/patients/${appt.patientId._id}/history?agendamento=${appt._id}&data=${selectedDate}`}>
-                                  Prontuário · {appt.convenio.codigoCobertura}</Link>}
                                 <small className="text-muted d-block">{appt.notes || 'Sem observações'}</small>
                               </td>
                               <td>
@@ -651,12 +713,7 @@ const ClinicSchedule = () => {
                                             </button>
                                           )}
 
-                                          {acaoStatus(appt._id, 'confirmado', 'btn btn-sm btn-outline-success schedule-touch-btn', 'Confirmar', 'Confirmando…')}
-                                          <button type="button" className="btn btn-sm btn-outline-secondary schedule-touch-btn" aria-haspopup="dialog" onClick={() => setAppointmentToReschedule(appt)}>
-                                            Remarcar
-                                          </button>
-                                          {acaoStatus(appt._id, 'atendido', 'btn btn-sm btn-outline-secondary schedule-touch-btn', 'Marcar como Atendido', 'Salvando…')}
-                                          {acaoStatus(appt._id, 'cancelado', 'btn btn-sm btn-outline-danger schedule-touch-btn', 'Cancelar Agendamento', 'Cancelando…')}
+                                          {acoesDaAgenda(appt)}
                                         </div>
                                       </div>
                                     </motion.div>
@@ -703,10 +760,8 @@ const ClinicSchedule = () => {
                           </div>
 
                           <div className="schedule-mobile-patient">{appt.patientId?.name || 'Paciente Não Identificado'}</div>
+                          <DadosAtendimento atendimento={appt} prontuario={prontuarioDo(appt)} resultado={resultadoRealizacao[appt._id]} />
                           {appt.profissionalNome && <small className="d-block text-muted">{appt.profissionalNome}</small>}
-                          {appt.convenio && appt.patientId?._id && <Link className="small"
-                            to={`/dashboard/patients/${appt.patientId._id}/history?agendamento=${appt._id}&data=${selectedDate}`}>
-                            Prontuário · {appt.convenio.codigoCobertura}</Link>}
                           <small className="text-muted d-block">{appt.notes || 'Sem observações'}</small>
 
                           <button
@@ -738,12 +793,7 @@ const ClinicSchedule = () => {
                                   </button>
                                 )}
 
-                                {acaoStatus(appt._id, 'confirmado', 'btn btn-outline-success schedule-touch-btn w-100', 'Confirmar', 'Confirmando…')}
-                                <button type="button" className="btn btn-outline-secondary schedule-touch-btn w-100" aria-haspopup="dialog" onClick={() => setAppointmentToReschedule(appt)}>
-                                  Remarcar
-                                </button>
-                                {acaoStatus(appt._id, 'atendido', 'btn btn-outline-secondary schedule-touch-btn w-100', 'Marcar como Atendido', 'Salvando…')}
-                                {acaoStatus(appt._id, 'cancelado', 'btn btn-outline-danger schedule-touch-btn w-100', 'Cancelar Agendamento', 'Cancelando…')}
+                                {acoesDaAgenda(appt, true)}
                               </motion.div>
                             )}
                           </AnimatePresence>

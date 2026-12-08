@@ -303,6 +303,7 @@ class PatientService {
             patientId: evolutionData.patientId,
             belongsTo: userId,
             ...(clinicaId ? { clinicaId } : {}),
+            ...(evolutionData.agendamentoId && { agendamentoId: evolutionData.agendamentoId }),
             diagnosis: evolutionData.diagnosis,
             evolutionText: evolutionData.evolutionText,
             conduct: evolutionData.conduct,

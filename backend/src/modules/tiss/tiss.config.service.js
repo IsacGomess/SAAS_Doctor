@@ -354,7 +354,7 @@ function autorizacaoExigida(regras, tarifa) {
   return regras.autorizacao === 'sempre' || (regras.autorizacao === 'por_procedimento' && tarifa.exigeAutorizacao === true);
 }
 
-async function consultarTarifa(clinicaId, codigo, data, codigoTuss) {
+async function consultarTarifa(clinicaId, codigo, data, codigoTuss, { incluirTermo = false } = {}) {
   const doc = await revisaoNaData(ContratoTissVersao, { clinicaId, codigo }, data);
   const tarifa = doc?.tarifas?.find(item => item.codigoTuss === codigoTuss);
   if (!tarifa || !doc.regras || !tarifaValida(tarifa, doc.regras)) {
@@ -364,6 +364,7 @@ async function consultarTarifa(clinicaId, codigo, data, codigoTuss) {
   const termo = await consultarTermo(doc.catalogoTussVersao, data, codigoTuss);
   return {
     contrato: codigo, contratoVersao: doc.versao, codigoTuss, catalogoTussVersao: termo.versao,
+    ...(incluirTermo && { termo: termo.termo }),
     valorCentavos: tarifa.valorCentavos,
     exigeAutorizacao: autorizacaoExigida(doc.regras, tarifa)
   };

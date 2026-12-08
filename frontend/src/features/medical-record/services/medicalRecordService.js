@@ -1,5 +1,8 @@
 import api from '../../../services/api';
 
+export const consultarAtendimentosClinicos = async (patientId, agendamento, signal) =>
+    (await api.get(`/api/patients/${patientId}/atendimentos`, { params: { agendamento }, signal })).data.data;
+
 export const createMedicalRecord = async (data) => {
     try {
         const response = await api.post('/api/patients/create-medical-record', data);

@@ -2,12 +2,13 @@ import { useCallback, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Aviso, Drawer, Estado } from './PainelTiss';
 import { consultarExecucoesPendentes, consultarPlanejamento, registrarDispensa, vincularSessao } from './tissApi';
-import { codigoErro, dataBR, erroTiss } from './selecaoTiss';
+import { codigoErro, dataBR, erroTiss, filtrarFila } from './selecaoTiss';
 import { useConsultaTiss } from './useConsultaTiss';
 import { useGravacaoTiss } from './operacaoTiss';
 
 const consultarPrimeira = signal => consultarExecucoesPendentes(undefined, signal);
-const chave = item => `${item.evolucaoId}:${item.itemId}`;
+const chave = item => `${item.execucaoId ?? item.evolucaoId}:${item.itemId}`;
+const origem = item => item.execucaoId ? { execucaoId: item.execucaoId } : { evolucaoId: item.evolucaoId };
 const temPlano = item => item.autorizacaoId || item.dispensaPlanejada;
 
 function VincularExecucao({ item, fechar, aoVincular }) {
@@ -20,7 +21,7 @@ function VincularExecucao({ item, fechar, aoVincular }) {
   async function enviar(evento) {
     evento.preventDefault();
     const autorizacao = new FormData(evento.currentTarget).get('autorizacao');
-    const entrada = { autorizacaoId: autorizacao, evolucaoId: item.evolucaoId, itemId: item.itemId };
+    const entrada = { autorizacaoId: autorizacao, ...origem(item), itemId: item.itemId };
     const resultado = await gravar(entrada, ({ autorizacaoId, ...dados }) => vincularSessao(autorizacaoId, dados));
     if (resultado) aoVincular();
   }
@@ -50,7 +51,7 @@ function VincularExecucao({ item, fechar, aoVincular }) {
   </Drawer>;
 }
 
-export function ExecucoesPendentesTiss({ aoVincular }) {
+export function ExecucoesPendentesTiss({ aoVincular, filtros }) {
   const consulta = useConsultaTiss(consultarPrimeira);
   const [pagina, setPagina] = useState(null);
   const [transferencia, setTransferencia] = useState(null);
@@ -67,8 +68,9 @@ export function ExecucoesPendentesTiss({ aoVincular }) {
     setTransferencia({ id, ocupada: true });
     try {
       const dados = { itemId: item.itemId, requestId: crypto.randomUUID() };
-      if (item.dispensaPlanejada) await registrarDispensa(item.evolucaoId, dados);
-      else await vincularSessao(item.autorizacaoId, { ...dados, evolucaoId: item.evolucaoId });
+      if (item.dispensaPlanejada) {
+        await registrarDispensa(item.execucaoId ?? item.evolucaoId, { ...dados, ...(item.execucaoId && { origemAgenda: true }) });
+      } else await vincularSessao(item.autorizacaoId, { ...dados, ...origem(item) });
     } catch (erro) {
       if (codigoErro(erro) !== 'TISS_REFERENCIA_DUPLICADA') {
         setTransferencia({ id, erro: erroTiss(erro, 'Não foi possível transferir a sessão.') });
@@ -94,7 +96,9 @@ export function ExecucoesPendentesTiss({ aoVincular }) {
     }
   }
 
-  const itens = base?.itens ?? [];
+  const itens = filtrarFila((base?.itens ?? []).map(item => ({
+    ...item, sessoes: [{ ...item, pendencias: ['VINCULO_PENDENTE'] }]
+  })), filtros, new Map());
   if (!consulta.carregando && !consulta.erro && !base?.proximoCursor && !itens.length && !transferencia?.sucesso) return null;
 
   return <section className="border-bottom pb-3 mb-3" aria-label="Execuções confirmadas">
@@ -107,6 +111,8 @@ export function ExecucoesPendentesTiss({ aoVincular }) {
       <summary className="fw-bold">Execuções aguardando vínculo ({itens.length})</summary>
       <ul className="tiss-lista-registros mt-2">{itens.map(item => <li key={chave(item)}>
         <div><strong>{item.pacienteNome ?? 'Paciente'}</strong><small>{dataBR(item.dataRealizacao)} · TUSS {item.codigoTuss}</small>
+          <small>{temPlano(item) ? 'O plano da agenda precisa ser revalidado antes de faturar.' :
+            'Vincule uma autorização válida para o procedimento realizado.'}</small>
           {transferencia?.id === chave(item) && transferencia.erro && <small role="alert">{transferencia.erro}</small>}</div>
         <div className="tiss-registro-acoes">
           <Link className="tiss-link" to={`/dashboard/patients/${item.pacienteId}/history`}>Prontuário</Link>

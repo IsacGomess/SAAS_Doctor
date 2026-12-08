@@ -12,15 +12,20 @@ const itemSchema = new Schema({
 }, { strict: 'throw' });
 
 const schema = new Schema({
-  _id: id('Evolution'),
+  _id: { type: Schema.Types.ObjectId, auto: true },
   clinicaId: id('Clinica'),
   pacienteId: id('Patient'),
   executanteId: id('User'),
   agendamentoId: { type: Schema.Types.ObjectId, ref: 'Appointment' },
   modalidade: { type: String, required: true, enum: ['particular', 'convenio'] },
   dataRealizacao: { type: String, required: true },
-  assinadaEm: { type: Date, required: true },
+  assinadaEm: { type: Date, required() { return !this.confirmadaPor; } },
+  confirmadaPor: { type: Schema.Types.ObjectId, ref: 'User', immutable: true },
+  statusAgendaAnterior: { type: String, enum: ['agendado', 'confirmado', 'atendido'], immutable: true },
   confirmadaEm: { type: Date, required: true, default: Date.now },
+  estorno: { type: new Schema({
+    agendamentoId: id('Appointment'), usuarioId: id('User'), em: { type: Date, required: true }
+  }, { _id: false, strict: 'throw' }) },
   itens: { type: [itemSchema], required: true, validate: itens => itens.length > 0 && itens.length <= limiteItens }
 }, { autoCreate: false, autoIndex: false, strict: 'throw' });
 
