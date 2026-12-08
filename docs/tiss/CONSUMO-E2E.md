@@ -59,3 +59,7 @@ O mantenedor executou no Mac o E2E completo com Playwright, Chromium e MongoDB e
 A asserção final confirmou 346 de 500 requisições usadas e 154 disponíveis, acima do piso de 50. A redução foi de pelo menos 30,9% em relação à execução que contabilizou pelo menos 501 requisições. A aceitação integral e as pendências desta execução estão encerradas.
 
 A próxima etapa é a validação manual pelo mantenedor no VS Code. Permanece no backlog a avaliação de carga com múltiplos usuários simultâneos compartilhando o mesmo IP, incluindo a medição de consumo por perfil e de rejeições pelo limitador geral.
+
+## Aceite da confirmação pela agenda em 07/12/2026
+
+O E2E completo no Mac terminou em **32,174 segundos**, com **387 de 500 requisições utilizadas** e **113 disponíveis**. A variação foi de **zero** em relação à execução imediatamente anterior usada como referência para a mudança. A margem mínima de 50 foi superada. O consumo desta implementação está verificado. [Aceite do fluxo completo](FLUXO-EXECUCAO-CLINICA.md#aceite-integral-em-07122026)
