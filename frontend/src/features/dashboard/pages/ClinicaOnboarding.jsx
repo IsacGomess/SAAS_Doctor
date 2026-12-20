@@ -377,7 +377,7 @@ function ClinicaOnboarding() {
     try {
       const response = await api.patch('/api/users/me', payload);
       const user = response?.data?.user || {};
-      const resolvedRegistroProf = user.registroProf || user.numeroRegistroProfissional || '';
+      const resolvedRegistroProf = user.numeroRegistroProfissional?.trim() || user.registroProf?.trim() || '';
 
       setProfessionalForm((prev) => ({
         ...prev,
@@ -709,7 +709,7 @@ function ClinicaOnboarding() {
                           {membro.role === 'administrador' && (
                             <p style={{ margin: '2px 0 0 0', color: '#1E6B65', fontSize: 12, fontWeight: 'bold' }}>👑 Criador da Clínica</p>
                           )}
-                          <p style={{ margin: '4px 0 0 0', color: '#666', fontSize: 14 }}>{membro.email}{membro.registroProf ? ` • Reg.: ${membro.registroProf}` : ''}</p>
+                          <p style={{ margin: '4px 0 0 0', color: '#666', fontSize: 14 }}>{membro.email}{(membro.numeroRegistroProfissional || membro.registroProf) ? ` • Reg.: ${membro.numeroRegistroProfissional || membro.registroProf}` : ''}</p>
                         </>
                       )}
                     </div>

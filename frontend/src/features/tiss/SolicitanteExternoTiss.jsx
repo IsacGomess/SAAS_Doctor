@@ -83,8 +83,8 @@ export function SolicitanteExternoTiss({ data, selecionado, selecionar, validaca
         {falhas[chave] && <small className="tiss-entrada-erro">{falhas[chave]}</small>}
       </label>)}
       {!(edicao.id && selecionado?.cbo) && <BuscaCboTiss key={edicao.id ?? 'novo'} data={data} valor={edicao.cbo}
-        selecionar={cbo => setEdicao({ ...edicao, cbo })} ocupado={ocupado} />}
-      {edicao.cbo && <small>CBO selecionado: {edicao.cbo}</small>}
+        selecionar={(cbo, cboDescricao) => setEdicao({ ...edicao, cbo, cboDescricao })} ocupado={ocupado} />}
+      {edicao.cbo && <small>CBO selecionado · {edicao.cbo}{edicao.cboDescricao && ' · ' + edicao.cboDescricao}</small>}
       <div className="tiss-campo-largo">
         <ErroAcao mensagem={erro || Object.values(falhas).find(Boolean)} />
         <button type="button" className="tiss-acao" disabled={ocupado} onClick={salvar}>Salvar solicitante externo</button>

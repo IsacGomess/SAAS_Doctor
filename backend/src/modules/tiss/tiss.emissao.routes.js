@@ -1,8 +1,10 @@
+const { cboProfissional } = require('../users/user.credenciais.js');
 const express = require('express');
 const { z } = require('zod');
 const { validateOrigin, doubleCsrfProtection } = require('../../middlewares/csrf.js');
 const { id, requestId, dia, pagina, validar, leitura, escrita } = require('./tiss.http.js');
 const { MAX_SESSOES_EMISSAO } = require('./tiss.preparo.js');
+const { grauParticipacao, codigoCredenciado } = require('./tiss.equipe.js');
 const { preverEmissao, fecharEmissao, listarEmissoes, consultarEmissao, baixarLote } = require('./tiss.emissao.service.js');
 
 const texto = max => z.string().trim().min(1).max(max);
@@ -11,7 +13,7 @@ const dados = z.strictObject({
   solicitanteDoContrato: z.boolean().optional(),
   codigoPrestadorSolicitante: texto(14).optional(),
   nomeContratadoSolicitante: texto(70).optional(),
-  cboSolicitante: z.string().regex(/^\d{6}$/).optional(),
+  cboSolicitante: cboProfissional.optional(),
   dataSolicitacao: dia.optional(),
   caraterAtendimento: z.enum(['1', '2']).optional(),
   indicacaoClinica: texto(500).optional(),
@@ -30,9 +32,9 @@ const dados = z.strictObject({
 const hora = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/);
 const participante = z.strictObject({
   profissionalId: id,
-  codigoPrestador: texto(14),
-  cbo: z.string().regex(/^\d{6}$/).optional(),
-  grauPart: z.string().regex(/^(?:0\d|1[0-3])$/).optional()
+  codigoPrestador: codigoCredenciado.optional(),
+  cbo: cboProfissional.optional(),
+  grauPart: z.string().regex(grauParticipacao).optional()
 });
 const dadosLinha = z.strictObject({
   sessaoId: id, horaInicial: hora.optional(), horaFinal: hora.optional(),

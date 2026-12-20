@@ -523,11 +523,14 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
   await clicar('Selecionar procedimento ' + codigoTuss);
   await clicar('Adicionar tarifa');
   await ver('O procedimento já tem uma tarifa.');
+  await clicar('Regras específicas do procedimento');
+  await mudar('Identificação do executante na guia', 'identificacao');
   await clicar('Emissão e regras adicionais');
   await clicar('Exigir comprovação');
   await publicarRevisao();
   const publicada = await consultar(contratoUrl);
   assert.equal(publicada.versao, 2);
+  assert.equal(publicada.tarifas[0].honorarios, 'identificacao');
   assert.equal(publicada.catalogoTussVersao, versaoTuss);
   assert.deepEqual(publicada.tarifas.map(tarifa => [tarifa.codigoTuss, tarifa.valorCentavos]), [[codigoTuss, 12_550]]);
   await clicar('Criar revisão');
@@ -539,6 +542,41 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
   await captura('contrato-desktop');
   await fecharConferencia();
   t.diagnostic('3–4/12 · Rascunho, tarifa por nome e código, publicação e correção de vigência verificados.');
+
+  await clicar('Modelos de faturamento');
+  const painelModelos = 'section[aria-label="Modelos de faturamento"]';
+  const mudarModelo = (rotulo, valor) => mudar(rotulo, valor, false, painelModelos);
+  const padroes = [
+    ['Tipo de atendimento', '03'], ['Caráter do atendimento', '1'],
+    ['Regime do atendimento', '01'], ['Tratamento seriado', 'true']
+  ];
+  const conferirSeletores = (escopo, valores) => aguardar(() => lerPagina((seletor, esperados) => {
+    const painel = document.querySelector(seletor);
+    const labels = [...(painel?.querySelectorAll('label') ?? [])];
+    return esperados.every(([nome, esperado]) => {
+      const controles = labels.filter(label => label.firstChild?.textContent.trim() === nome);
+      return controles.length === 1 && controles[0].control?.tagName === 'SELECT' &&
+        controles[0].control.value === esperado;
+    });
+  }, escopo, valores), 'valores selecionados em ' + escopo + ' · ' + JSON.stringify(valores));
+  const salvarModelo = async () => {
+    await clicar('Salvar modelo', painelModelos, {
+      resposta: { metodo: 'PATCH', caminho: /^\/api\/tiss\/modelos-faturamento$/, status: 200 }
+    });
+    await ver('Modelo salvo.');
+  };
+  for (const [rotulo, valor] of padroes) await mudarModelo(rotulo, valor);
+  await salvarModelo();
+  await clicar('Sair');
+  await aguardar(() => lerPagina(() => location.pathname === '/'), 'logout após salvar modelo');
+  await entrar(contas.admin);
+  await abrir('/dashboard/clinica');
+  await clicar('Dados do prestador para o TISS');
+  await clicar('Modelos de faturamento');
+  await conferirSeletores(painelModelos, padroes);
+  await mudarModelo('Modelo para', vinculo.convenioId);
+  await mudarModelo('Regime do atendimento', '03');
+  await salvarModelo();
 
   await mudar('Nome Completo', profissional);
   await mudar('E-mail', contas.profissional);
@@ -557,7 +595,12 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
   const mudarCredencial = (rotulo, valor) => mudar(rotulo, valor, false, painelCredenciais);
   await mudarCredencial('Conselho profissional', 'CREFITO');
   await mudarCredencial('UF do conselho', 'PE');
-  await mudarCredencial('CBO', '223605');
+  await mudarCredencial('Buscar CBO por nome ou código', 'Fisioterapeuta geral');
+  await clicar('Buscar CBO', painelCredenciais, {
+    resposta: { metodo: 'GET', caminho: /^\/api\/users\/cbo$/, status: 200 }
+  });
+  await mudarCredencial('Ocupação TUSS', '223605');
+  await ver('CBO selecionado · 223605 · Fisioterapeuta geral');
   await clicar('Configurar horários de trabalho', painelCredenciais);
   if (!await lerPagina(escopo => Boolean(document.querySelector(`${escopo} [aria-label="Dia da semana 1"]`)),
     painelCredenciais)) await clicar('Adicionar faixa', painelCredenciais);
@@ -565,7 +608,9 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
   await mudarCredencial('Dia da semana 1', diaDaSemana);
   await mudarCredencial('Início da faixa 1', '08:00');
   await mudarCredencial('Fim da faixa 1', '12:00');
-  await clicar('Salvar credenciais', painelCredenciais);
+  await clicar('Salvar credenciais', painelCredenciais, {
+    resposta: { metodo: 'PATCH', caminho: /^\/api\/users\/membros\/[^/]+$/, status: 200 }
+  });
   await ver('Credenciais salvas. Horários atualizados.', painelCredenciais);
   const equipe = await consultar('/api/appointments/profissionais');
   const profissionalId = equipe.profissionais.find(item => item.name === profissional)?._id;
@@ -619,6 +664,7 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
     await mudar('Cobertura', coberturaAtiva.codigo);
     if (numeroGuia === 'GEAPEXPIRADA') {
       await mudar('Profissional solicitante', profissionalId);
+      await ver('CBO atual · 223605 · Fisioterapeuta geral');
     } else {
       const completo = numeroGuia === 'GEAP0001';
       await mudar('Tipo de solicitante', 'externo');
@@ -635,8 +681,20 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
       await clicar('Salvar solicitante externo');
       await ver(completo ? 'Credenciais cadastradas para este solicitante.' : 'Complete as credenciais que faltam antes do faturamento.');
       if (completo) {
+        await mudar('Solicitante externo', '');
+        await mudar('Solicitante externo', externoCompleto, true);
+        await ver('CBO atual · 225125 · Médico clínico');
         await mudar('Nome do contratado solicitante', 'Prestador Solicitante E2E');
         await mudar('Código do contratado solicitante na operadora', '010198');
+        await clicar('Informações do documento de solicitação');
+        await mudar('Número da guia principal', '00123456');
+        await mudar('Validade da senha', dia);
+        await mudar('Identificação do beneficiário registrada', '03');
+        await mudar('Data da solicitação', dia);
+        await mudar('Atendimento a recém-nascido', 'N');
+        await mudar('Indicador de acidente', '9');
+      } else {
+        await ver('CBO não informado. A autorização pode ser salva.');
       }
     }
     await mudar('Número da guia da operadora', numeroGuia);
@@ -745,13 +803,27 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
   t.diagnostic('Agenda · vencimento, conflito concorrente, cancelamento e reutilização do horário verificados.');
 
   await abrirFaturamentoPeloMenu(clicar);
+  const filaSemExecucoes = await consultar('/api/tiss/autorizacoes?visao=faturamento&contexto=1');
+  assert.deepEqual(filaSemExecucoes.itens, []);
+  assert.equal(filaSemExecucoes.contexto.temAgendamentosConvenio, true);
+  assert.equal(filaSemExecucoes.contexto.temExecucoesConvenio, false);
   await ver('Há agendamentos por convênio, mas nenhuma execução clínica confirmada.');
+  assert.equal(await lerPagina(() => Boolean(document.querySelector(
+    '#tiss-painel-fila [role="table"][aria-label="Atendimentos carregados"]'
+  ))), false, 'A fila sem execuções não deve exibir uma tabela de atendimentos');
   await mudar('Convênio', operadora, true);
   await mudar('Profissional', profissionalId);
   await ver('Nenhum atendimento neste recorte');
   await clicar('Limpar filtros');
 
+  await clicar('Sair');
+  await aguardar(() => lerPagina(() => location.pathname === '/'), 'retorno à página inicial após sair');
   await entrar(contas.profissional);
+  const perfilClinico = (await consultar('/api/users/me')).user;
+  assert.equal(perfilClinico.cboTiss, '223605');
+  assert.equal(perfilClinico.conselhoUf, 'PE');
+  assert.equal(perfilClinico.conselhoProfissional, 'CREFITO');
+  assert.equal(perfilClinico.numeroRegistroProfissional, '123456');
   const rbac = await requisitar('/api/tiss/contexto');
   assert.equal(rbac.status, 403);
   assert.equal(rbac.corpo.code, 'TISS_ACESSO_NEGADO');
@@ -787,10 +859,33 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
   assert.equal(saldoRealizado.disponiveis, 9);
   assert.equal(saldoRealizado.realizadas, 1);
   await abrirFaturamentoPeloMenu(clicar);
+  await clicar('Configurações');
+  await clicar('Modelos de faturamento');
+  await conferirSeletores(painelModelos, padroes);
+  await mudarModelo('Modelo para', vinculo.convenioId);
+  await conferirSeletores(painelModelos, [['Regime do atendimento', '03']]);
+  await mudarModelo('Regime do atendimento', '');
+  await clicar('Credenciamentos dos executantes no convênio', painelModelos);
+  await clicar('Adicionar credenciamento', painelModelos);
+  await mudarModelo('Profissional executante', profissionalId);
+  await mudarModelo('Código do profissional na operadora', '009876');
+  await clicar('Salvar credenciamentos', painelModelos, {
+    resposta: { metodo: 'PUT', caminho: /\/credenciamentos$/, status: 200 }
+  });
+  await ver('Credenciamentos salvos.');
+  await mudarModelo('Identificação do executante em equipeSadt', 'codigo');
+  await salvarModelo();
+  await clicar('A faturar');
   await ver('Guia GEAP0001');
   assert.ok(fila.itens[0].sessoes[0].pendencias.includes('TISS_COMPROVACAO_NECESSARIA'));
-  await ver('Com pendência');
+  await aguardar(() => lerPagina(() => {
+    const seletor = document.querySelector('input[aria-label="Selecionar autorização GEAP0001"]');
+    return seletor?.closest('[role="row"]')?.querySelector('.tiss-bloqueio')?.textContent.includes('Com pendência');
+  }), 'pendência na linha da autorização GEAP0001');
   await clicar('Conferir autorização GEAP0001');
+  const formGuia = 'dialog:modal form:has(select)';
+  await conferirSeletores(formGuia, padroes);
+  await ver('Regime do atendimento · Ambulatorial · Modelo global');
   await mudar('Referência do comprovante', 'Comprovante sintético externo');
   await clicar('Registrar comprovante', undefined, {
     resposta: { metodo: 'POST', caminho: /\/comprovacao$/, status: 201 }
@@ -798,6 +893,14 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
   await fecharConferencia();
   t.diagnostic('10/12 · O faturamento recebe automaticamente a execução autorizada e preserva a particular fora da fila.');
 
+  await clicar('Configurações');
+  await clicar('Modelos de faturamento');
+  await mudarModelo('Modelo para', vinculo.convenioId);
+  await conferirSeletores(painelModelos, [['Identificação do executante em equipeSadt', 'codigo']]);
+  await mudarModelo('Regime do atendimento', '01');
+  await salvarModelo();
+  await clicar('A faturar');
+  await ver('Guia GEAP0001');
   await mudar('Paciente ou guia', particular);
   await ver('Nenhum atendimento neste recorte');
   await mudar('Paciente ou guia', paciente);
@@ -808,44 +911,51 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
   await mudar('Profissional', profissionalId);
   await clicar('Selecionar autorização GEAP0001');
   await ver('1 autorização · 1 sessão');
+  assert.equal(await lerPagina(() => [...document.querySelectorAll('button')].some(botao =>
+    botao.textContent.trim() === 'Dados em comum')), false);
   await clicar('Limpar');
   await clicar('Selecionar elegíveis');
   await clicar('Revisar lote');
   await ver('Conferência por autorização');
+  await ver('Tipo de atendimento · Outras terapias · Modelo global');
+  await ver('Regime do atendimento · Ambulatorial · Modelo do convênio');
   assert.equal(await js(() => [...document.querySelectorAll('button')].some(el =>
     el.getClientRects().length && el.innerText.trim() === 'Confirmar fechamento')), false);
   await clicar('Corrigir');
+  await conferirSeletores(formGuia, padroes);
   await clicar('Ver autorização e solicitante');
   await clicar('Editar autorização');
+  await ver('CBO atual · 225125 · Médico clínico');
   await mudar('Sessões autorizadas · TUSS ' + codigoTuss, '11');
   await mudar('Buscar CBO por nome ou código', '225142');
   await clicar('Buscar CBO');
   await mudar('Ocupação TUSS', '225142');
+  await ver('CBO selecionado para salvar · 225142 · Médico da estratégia de saúde da família');
+  await clicar('Informações do documento de solicitação');
+  const formularioRevisao = 'dialog:modal form:has(textarea[name="indicacaoClinica"])';
+  const indicacaoDoPedido = 'Fisioterapia sintética';
+  await mudar('Indicação clínica conforme a solicitação', indicacaoDoPedido, false, formularioRevisao);
   await clicar('Salvar revisão da autorização', undefined, {
     resposta: { metodo: 'PATCH', caminho: /^\/api\/tiss\/autorizacoes\/[^/]+$/, status: 200 }
   });
   await ver('Autorização revisada e pendências revalidadas.');
-  await clicar('Ocultar autorização e solicitante');
-  const camposGuia = [
-    ['atendimentoRN', 'Atendimento a recém-nascido', 'N'], ['solicitanteDoContrato', 'Solicitante do próprio contrato', false],
-    ['dataSolicitacao', 'Data da solicitação', dia], ['caraterAtendimento', 'Caráter do atendimento', '1'],
-    ['tipoAtendimento', 'Tipo de atendimento', '03'], ['indicacaoAcidente', 'Indicador de acidente', '9'],
-    ['regimeAtendimento', 'Regime do atendimento', '01'], ['indicacaoClinica', 'Indicação clínica conforme a solicitação', 'Fisioterapia sintética']
-  ];
-  for (const [, rotulo, valor] of camposGuia) await mudar(rotulo, String(valor));
-  await clicar('Salvar dados da guia');
-  await ver('Dados da guia atualizados na conferência.');
+  await fecharConferencia();
   await ver('1 autorização · 1 sessão');
   await clicar('Revisar lote');
   await ver('Guias conferidas');
   await ver('125,50');
 
-  const selecao = [{ autorizacaoId, sessoesIds: [fila.itens[0].sessoes[0].id],
-    dados: Object.fromEntries(camposGuia.map(([chave, , valor]) => [chave, valor])) }];
+  const selecao = [{ autorizacaoId, sessoesIds: [fila.itens[0].sessoes[0].id], dados: {} }];
   const previa = await requisitar('/api/tiss/lotes/previsao', 'POST', { selecao });
   assert.equal(previa.status, 200);
   assert.ok(previa.corpo.data.valida);
   assert.ok(previa.corpo.data.previewToken);
+  assert.equal(previa.corpo.data.dadosDasAutorizacoes.find(item => item.autorizacaoId === autorizacaoId)?.campos.indicacaoClinica,
+    indicacaoDoPedido, 'A prévia deve recuperar a indicação registrada na autorização');
+  const padroesAplicados = previa.corpo.data.modelosAplicados[0].campos;
+  for (const [campo, valor] of Object.entries({ tipoAtendimento: '03', caraterAtendimento: '1', regimeAtendimento: '01', seriado: true })) {
+    assert.deepEqual(padroesAplicados[campo], { valor, origem: campo === 'regimeAtendimento' ? 'convenio' : 'global' });
+  }
   await clicar('Confirmar fechamento', 'dialog.tiss-drawer:modal', {
     resposta: { metodo: 'POST', caminho: /^\/api\/tiss\/lotes$/, status: 201 }
   });
@@ -870,11 +980,29 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
   const xml = bytesXml.toString('latin1');
   assert.match(xml, /guiaSP-SADT/);
   assert.match(xml, /000012345/);
-  assert.match(xml, /000123/);
+  assert.match(xml, /<ans:senha>000123</);
+  assert.ok(xml.includes('<ans:dataValidadeSenha>' + dia + '</ans:dataValidadeSenha>'));
+  assert.ok(xml.includes('<ans:guiaPrincipal>00123456</ans:guiaPrincipal></ans:cabecalhoGuia>'));
+  assert.match(xml, /<ans:tipoIdent>03</);
   assert.match(xml, /09:30:00/);
   assert.match(xml, /<ans:contratadoSolicitante><ans:codigoPrestadorNaOperadora>010198</);
   assert.match(xml, /<ans:nomeProfissional>Profissional Externo E2E</);
   assert.match(xml, /<ans:CBOS>225142</);
+  assert.match(xml, /<ans:indicacaoClinica>Fisioterapia sint/);
+  const equipes = [...xml.matchAll(/<ans:equipeSadt>(.*?)<\/ans:equipeSadt>/gs)];
+  assert.equal(equipes.length, 1);
+  const bloco = equipes[0][1];
+  assert.ok(bloco.includes('<ans:nomeProf>' + profissional + '</ans:nomeProf>'));
+  assert.match(bloco, /<ans:codigoPrestadorNaOperadora>009876</);
+  assert.match(bloco, /<ans:numeroConselhoProfissional>123456</);
+  assert.match(bloco, /<ans:conselho>05</);
+  assert.match(bloco, /<ans:UF>26</);
+  assert.match(bloco, /<ans:CBOS>223605</);
+  assert.doesNotMatch(xml, /<ans:(grauPart|viaAcesso|tecnicaUtilizada|outrasDespesas)>/);
+  assert.match(xml, /<ans:valorProcedimentos>125\.50<.*<ans:valorTotalGeral>125\.50</s);
+  assert.match(xml, /<ans:caraterAtendimento>1</);
+  assert.match(xml, /<ans:tipoAtendimento>03<\/ans:tipoAtendimento>/);
+  assert.match(xml, /<ans:regimeAtendimento>01<\/ans:regimeAtendimento>/);
   assert.match(xml, /<ans:contratadoExecutante><ans:codigoPrestadorNaOperadora>010101</);
   assert.equal(createHash('sha256').update(bytesXml).digest('hex'), lote.arquivoSha256);
   const { validarXmls } = require('../src/modules/tiss/tiss.xsd.js');
@@ -914,7 +1042,7 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
     const cabem = await aguardar(() => lerPagina(iframe => {
       const doc = iframe ? document.querySelector('iframe')?.contentDocument : document;
       const trilha = doc?.querySelector('.tiss-trilha-config');
-      if (trilha?.querySelectorAll('button').length !== 3) return null;
+      if (trilha?.querySelectorAll('button').length !== 4) return null;
       return { largura: trilha.clientWidth, conteudo: trilha.scrollWidth };
     }, medirEmIframe), `configuracoes ${largura}x${altura}`);
     assert.ok(cabem.conteudo <= cabem.largura + 1, 'Overflow horizontal nos grupos de configuração');
@@ -969,6 +1097,7 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
   const contextoIsolado = await consultar('/api/tiss/contexto');
   assert.notEqual(contextoIsolado.clinicaId, contexto.clinicaId);
   assert.deepEqual(contextoIsolado.capacidades.sort(), contexto.capacidades.sort());
+  assert.deepEqual(await consultar('/api/tiss/modelos-faturamento'), {});
   assert.deepEqual((await consultar('/api/convenios/list')).convenios, []);
   assert.deepEqual((await consultar('/api/tiss/convenios/vinculos')).itens, []);
   assert.deepEqual((await consultar('/api/tiss/autorizacoes/solicitantes-externos')).itens, []);
@@ -986,9 +1115,10 @@ async function executarJornada(t, { navegador, executor, respostasRevisao, dia, 
     { caminho: contratoUrl },
     { caminho: `/api/tiss/lotes/${emissao.id}/${lote.numero}/arquivo` },
     { caminho: `/api/appointments/${agendamentoId}/status`, metodo: 'PATCH', dados: { status: 'cancelado' } },
-    { caminho: `/api/appointments/${agendamentoId}/status`, metodo: 'PATCH', dados: { status: 'atendido' } }
+    { caminho: `/api/appointments/${agendamentoId}/status`, metodo: 'PATCH', dados: { status: 'atendido' } },
+    { caminho: '/api/tiss/modelos-faturamento', metodo: 'PATCH', dados: { convenioId: vinculo.convenioId, valores: {} } }
   ]);
-  assert.deepEqual(inacessiveis.map(item => item.status), [404, 404, 404, 404, 404]);
+  assert.deepEqual(inacessiveis.map(item => item.status), [404, 404, 404, 404, 404, 404]);
   t.diagnostic('Segurança · A segunda clínica tem as mesmas permissões e permanece isolada nos cadastros, agenda e XML.');
 }
 
@@ -1006,8 +1136,8 @@ test(`MED1 completo em ${executor} e MongoDB replica set, do cadastro ao XML SP/
     await executarJornada(t, ambiente);
     const consumo = await lerConsumoLimite(ambiente.arquivoConsumo);
     t.diagnostic(`Rate limit geral · ${consumo.usadas}/${consumo.limite} usadas, ${consumo.restantes} disponíveis.`);
-    const delta = consumo.usadas - 387;
-    t.diagnostic(`Comparação com a última execução aprovada (387 usadas, 113 livres) · variação ${delta >= 0 ? '+' : ''}${delta}.`);
+    const delta = consumo.usadas - 436;
+    t.diagnostic(`Comparação com a última execução aprovada (436 usadas, 64 livres) · variação ${delta >= 0 ? '+' : ''}${delta}.`);
     t.diagnostic(`Consumo por endpoint · ${JSON.stringify(consumo.porEndpoint)}`);
     assert.deepEqual(consumo.chaves, ['127.0.0.1']);
     assert.equal(consumo.janelas, 1);

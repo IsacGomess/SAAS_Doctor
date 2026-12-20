@@ -1,9 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { mkdtemp, rm } = require('node:fs/promises');
-const { tmpdir } = require('node:os');
-const { join } = require('node:path');
+const { disponivel, prepararXsd } = require('./fixtures/xsdTiss.cjs');
 const { hashTiss, gerarXml } = require('../src/modules/tiss/tiss.xml.js');
 const { lerCbosOficiais, validarXmls } = require('../src/modules/tiss/tiss.xsd.js');
 
@@ -48,14 +46,10 @@ test('XML SP/SADT mantém as duas competências, os centavos exatos e a ordem do
   assert.match(sha256, /^[0-9a-f]{64}$/);
 });
 
-const pacote = process.env.TISS_TEST_XSD_ZIP;
 test('o XSD oficial aceita SP/SADT sintético e recusa envelope com campo fora da ordem', {
-  skip: !pacote ? 'Informe TISS_TEST_XSD_ZIP com o pacote ANS de Comunicação 202511.' : false
+  skip: !disponivel ? 'Informe TISS_TEST_XSD_ZIP com o pacote ANS de Comunicação 202511.' : false
 }, async t => {
-  const pasta = await mkdtemp(join(tmpdir(), 'med1-tiss-teste-xsd-'));
-  t.after(() => rm(pasta, { recursive: true, force: true }));
-  const schemas = join(pasta, 'schema');
-  execFileSync('python3', [join(__dirname, '../scripts/preparar-xsd-tiss.py'), pacote, schemas]);
+  const schemas = await prepararXsd(t);
   const { bytes } = gerarXml(lote);
   const cbos = await lerCbosOficiais('04.03.00', schemas);
   assert.ok(cbos.has('223605'));

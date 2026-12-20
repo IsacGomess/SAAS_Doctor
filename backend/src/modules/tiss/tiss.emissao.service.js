@@ -23,10 +23,13 @@ function resumoEmissao({ _id, autorId, fechadoEm, lotes }) {
   })) };
 }
 
-function resumoPrevia({ guias, pendencias }, lotes = [], token = null) {
+function resumoPrevia({ guias, pendencias, modelosAplicados, dadosDasAutorizacoes, credenciaisDasSessoes }, lotes = [], token = null) {
   return {
     valida: !pendencias.length && lotes.length > 0,
     pendencias,
+    modelosAplicados,
+    dadosDasAutorizacoes,
+    credenciaisDasSessoes,
     guias: guias.map(guia => ({
       autorizacaoId: guia.autorizacaoId, pacienteId: guia.pacienteId, pacienteNome: guia.pacienteNome,
       codigoContrato: guia.perfil.codigoContrato, contratoVersao: guia.perfil.contratoVersao,
@@ -60,7 +63,9 @@ async function preverEmissao(contexto, selecao, agora = new Date()) {
     return resumoPrevia(plano, lotes, criarTokenPrevia(contexto, plano.digest, agora));
   } catch (erro) {
     if (!(erro instanceof ErroTiss) || erro.status !== 422) throw erro;
-    return resumoPrevia({ ...plano, pendencias: [{ code: erro.code, campo: 'xml' }] });
+    return resumoPrevia({ ...plano, pendencias: [erro.limiteArquivo
+      ? { code: erro.code, campo: 'limiteArquivoBytes', ...erro.limiteArquivo }
+      : { code: erro.code, campo: 'xml' }] });
   }
 }
 

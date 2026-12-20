@@ -10,7 +10,7 @@ const {
 const User = require('../src/modules/users/user.model.js');
 const Patient = require('../src/modules/patients/patient.model.js');
 const { horariosTrabalhoSchema } = require('../src/modules/users/user.horarios.js');
-const { updateMeSchema } = require('../src/modules/users/user.validator.js');
+const { updateMeSchema, updateMembroSchema } = require('../src/modules/users/user.validator.js');
 const { numeroRegistroParaTiss, atualizarRegistro } = require('../src/modules/users/user.credenciais.js');
 const { instanciarMongo } = require('./fixtures/mongoDescartavel.cjs');
 
@@ -59,6 +59,12 @@ test('credenciais seguem o registro unificado e permitem leitura de um cadastro 
     });
     assert.equal(perfil.conselhoProfissional, 'CREFITO');
     assert.equal(perfil.conselhoUf, 'PE');
+    assert.equal(updateMembroSchema.parse({ cboTiss: ' 223605 ' }).cboTiss, '223605');
+    assert.equal(perfil.cboTiss, '223605');
+    for (const cboTiss of ['000000', '999999', 'Fisioterapeuta', 223605]) {
+        assert.equal(updateMeSchema.safeParse({ cboTiss }).success, false);
+        assert.equal(updateMembroSchema.safeParse({ cboTiss }).success, false);
+    }
     assert.deepEqual(atualizarRegistro(perfil), { registroProf: '000123-F', numeroRegistroProfissional: '000123-F' });
     assert.deepEqual(atualizarRegistro({ registroProf: '12345' }), {
         registroProf: '12345', numeroRegistroProfissional: '12345'

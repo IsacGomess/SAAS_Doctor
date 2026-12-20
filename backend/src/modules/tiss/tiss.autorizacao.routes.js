@@ -16,12 +16,24 @@ const identificador = max => z.string().trim().min(1).max(max).refine(textoValid
 const tuss = z.string().regex(codigoTuss22);
 const vigencia = z.strictObject({ inicio: dia, fim: dia.nullable().default(null) })
   .refine(value => !value.fim || value.fim >= value.inicio);
+const solicitacaoOriginal = z.strictObject({
+  guiaPrincipal: texto(20).optional(),
+  validadeSenha: dia.optional(),
+  tipoIdent: z.string().regex(/^0[1-9]$/).optional(),
+  dataSolicitacao: dia.optional(),
+  indicacaoClinica: z.string().trim().min(1).max(500).refine(value => !/[^\t\r\n\x20-\x7e\xa0-\xff]/.test(value)).optional(),
+  atendimentoRN: z.enum(['S', 'N']).optional(),
+  indicacaoAcidente: z.enum(['0', '1', '2', '9']).optional()
+});
 const novaAutorizacao = z.strictObject({
   pacienteId: id,
   solicitanteId: id.optional(),
   solicitanteExternoId: id.optional(),
+  cboSolicitante: dadosExternos.shape.cbo,
   motivoCboDesconhecido: texto(240).optional(),
+  tentativaObterCboConfirmada: z.literal(true).optional(),
   contratadoSolicitante: referenciaContratado.optional(),
+  solicitacaoOriginal: solicitacaoOriginal.optional(),
   codigoCobertura: codigo,
   codigoContrato: codigo,
   numeroGuia: identificador(20),
@@ -33,7 +45,7 @@ const novaAutorizacao = z.strictObject({
     .transform(itens => [...itens].sort((a, b) => a.codigoTuss.localeCompare(b.codigoTuss))),
   requestId
 }).refine(dados => Boolean(dados.solicitanteId) !== Boolean(dados.solicitanteExternoId) &&
-  (dados.solicitanteExternoId || (!dados.motivoCboDesconhecido && !dados.contratadoSolicitante)));
+  (dados.solicitanteExternoId || !dados.motivoCboDesconhecido));
 const referencia = identificador(100);
 const realizacao = z.strictObject({ codigoTuss: tuss, dataRealizacao: dia, referencia, requestId });
 const realizacaoAssistencial = z.strictObject({ evolucaoId: id.optional(), execucaoId: id.optional(), itemId: id, requestId })
@@ -47,7 +59,10 @@ const revisaoAutorizacao = z.strictObject({
   procedimentos: z.array(z.strictObject({ codigoTuss: tuss, quantidadeAutorizada: z.number().int().min(1).max(MAX_SESSOES_AUTORIZADAS) }))
     .min(1).max(MAX_SESSOES_AUTORIZADAS).refine(procedimentosValidos),
   ajusteSolicitante: dadosExternos.partial().optional(),
-  motivoCboDesconhecido: texto(240).nullable()
+  contratadoSolicitante: referenciaContratado.optional(),
+  solicitacaoOriginal: solicitacaoOriginal.optional(),
+  motivoCboDesconhecido: texto(240).nullable(),
+  tentativaObterCboConfirmada: z.literal(true).optional()
 });
 
 function criarRotasAutorizacao(exigirAutorizacoes, exigirEmissao) {

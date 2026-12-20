@@ -5,12 +5,14 @@ import { Aviso, Drawer, Estado, Icone } from './PainelTiss';
 import { useConsultaTiss } from './useConsultaTiss';
 import { FormularioContrato, FormularioPrestador } from './FormulariosConfigTiss';
 import { VinculosOperadorasTiss } from './VinculosOperadorasTiss';
+import { ModelosFaturamentoTiss } from './ModelosFaturamentoTiss';
 import { versoesAtuais } from './operacaoTiss';
 
 const faturadoras = '/entidades-faturadoras';
 const unidades = '/unidades-executantes';
 const convenios = '/convenios/vinculos';
 const contratos = '/contratos';
+const modelos = '/modelos-faturamento';
 const grupos = [[faturadoras, 'Dados da clínica'], [convenios, 'Convênios'], [contratos, 'Contratos e tarifas']];
 const estadoContrato = { rascunho: 'Rascunho', futuro: 'Publicado · Vigência futura', vigente: 'Publicado · Vigente',
   vencido: 'Publicado · Vencido', inativo: 'Publicado · Inativo' };
@@ -47,6 +49,9 @@ function DetalheContrato({ alvo, fechar, atualizar }) {
         <div><dt>Alteração registrada em</dt><dd>{momentoBR(dados.criadoEm)}</dd></div>
         <div><dt>Exportação</dt><dd>{dados.formatoRemessa?.toUpperCase()} · {dados.comunicacao}</dd></div>
         <div><dt>Limite por lote</dt><dd>{dados.limiteOperacionalGuias} guias</dd></div>
+        <div><dt>Limite contratual por arquivo</dt><dd>{dados.regras?.limiteArquivoBytes
+          ? dados.regras.limiteArquivoBytes.toLocaleString('pt-BR') + ' bytes'
+          : 'Não informado'}</dd></div>
         <div><dt>Edição TUSS</dt><dd>{dados.catalogoTussVersao ?? 'Não definida'}</dd></div>
       </dl>
       {!dados.aptoParaFaturar && <Aviso>{dados.rascunho ? 'Complete a configuração e publique a revisão para permitir o faturamento.'
@@ -143,7 +148,7 @@ function ListaCadastro({ caminho, alvo, setAlvo, clinica, aoAlterar, filtro, lim
   </>;
 }
 
-export function ConfiguracoesTiss({ inicial, clinica, cadastroInicial = inicial ? contratos : faturadoras }) {
+export function ConfiguracoesTiss({ inicial, clinica, aoAlterar, cadastroInicial = inicial ? contratos : faturadoras }) {
   const etapasId = useId();
   const [caminho, setCaminho] = useState(cadastroInicial);
   const [alvo, setAlvo] = useState(inicial ? { codigo: inicial } : null);
@@ -153,6 +158,7 @@ export function ConfiguracoesTiss({ inicial, clinica, cadastroInicial = inicial 
   const etapas = [temFaturadora != null && temUnidade != null ? temFaturadora && temUnidade : undefined, temConvenio, temContrato];
   const grupoAtivo = caminho === unidades ? faturadoras : caminho;
   const selecionar = valor => { setCaminho(valor); setAlvo(null); setFiltro(null); };
+  const atualizarCadastros = () => { preparacao.recarregar(); aoAlterar?.(); };
 
   return <div className="tiss-superficie">
     <header className="tiss-secao-topo"><h2>Configurações TISS</h2></header>
@@ -164,16 +170,18 @@ export function ConfiguracoesTiss({ inicial, clinica, cadastroInicial = inicial 
         <span>{rotulo}<small id={etapasId + indice}>{etapas[indice] === true ? 'Concluído'
           : etapas[indice] === false ? 'Pendente' : preparacao.carregando ? 'Verificando' : 'Sem confirmação'}</small></span>
       </button>)}
+      <button type="button" className="tiss-acao" aria-current={grupoAtivo === modelos ? 'page' : undefined}
+        onClick={() => selecionar(modelos)}><Icone nome="sliders" /> Modelos de faturamento</button>
     </nav>
     {grupoAtivo === faturadoras && <div className="tiss-registro-acoes mb-3" aria-label="Cadastros da clínica">
       <button className="tiss-acao" type="button" aria-pressed={caminho === faturadoras} onClick={() => selecionar(faturadoras)}>Faturadoras</button>
       <button className="tiss-acao" type="button" aria-pressed={caminho === unidades} onClick={() => selecionar(unidades)}>Unidades executantes</button>
     </div>}
     {caminho === contratos && !temTuss && temTuss !== undefined && <Aviso>Confira a publicação da tabela TUSS para configurar tarifas.</Aviso>}
-    {caminho === convenios
-      ? <VinculosOperadorasTiss aoAlterar={preparacao.recarregar}
+    {caminho === modelos ? <ModelosFaturamentoTiss aoAlterar={aoAlterar} /> : caminho === convenios
+      ? <VinculosOperadorasTiss aoAlterar={atualizarCadastros}
         aoAbrirContratos={operadora => { selecionar(contratos); setFiltro(operadora); }} />
       : <ListaCadastro key={caminho + (filtro?.operadoraId ?? '')} caminho={caminho} alvo={alvo} setAlvo={setAlvo} clinica={clinica}
-        aoAlterar={preparacao.recarregar} filtro={filtro} limparFiltro={() => setFiltro(null)} />}
+        aoAlterar={atualizarCadastros} filtro={filtro} limparFiltro={() => setFiltro(null)} />}
   </div>;
 }

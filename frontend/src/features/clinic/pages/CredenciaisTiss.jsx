@@ -5,6 +5,9 @@ import { useConsultaTiss } from '../../tiss/useConsultaTiss';
 import { erroTiss } from '../../tiss/selecaoTiss';
 import { ErroAcao, ErroCampo } from '../../tiss/ErrosFormulario';
 import { camposDaFalha, useErrosFormulario } from '../../tiss/useErrosFormulario';
+import { buscarOcupacao } from '../../tiss/tissApi';
+import { BuscaCboTiss } from '../../tiss/BuscaCboTiss';
+import { diaTiss } from '../../tiss/operacaoTiss';
 
 const diasDaSemana = ['Domingo', 'Segunda-feira', 'Terça-feira', 'Quarta-feira', 'Quinta-feira', 'Sexta-feira', 'Sábado'];
 const conselhos = ['CRESS', 'COREN', 'CRF', 'CREFONO', 'CREFITO', 'CRM', 'CRN', 'CRO',
@@ -55,23 +58,34 @@ function HorariosTrabalho({ faixas, mudar, validacao }) {
   </fieldset>;
 }
 
-function FormCredencial({ inicial, caminho, salvo, cancelar }) {
+function FormCredencial({ inicial, caminho, salvo, cancelar, somenteCredenciais }) {
+  const [escolha, selecionar] = useState(null);
+  const data = diaTiss();
+  const codigo = inicial.cboTiss?.trim() || '';
+  const consultar = useCallback(signal => buscarOcupacao(codigo, data, signal), [codigo, data]);
+  const busca = useConsultaTiss(consultar, /^\d{6}$/.test(codigo));
+  const atual = busca.dados?.itens.find(item => item.codigo === codigo);
   const [ocupado, setOcupado] = useState(false);
   const [erro, setErro] = useState('');
   const validacao = useErrosFormulario();
   const [faixas, mudarFaixas] = useState(inicial.horariosTrabalho ?? null);
-  const registroInicial = inicial.numeroRegistroProfissional || inicial.registroProf || '';
+  const registroInicial = inicial.numeroRegistroProfissional?.trim() || inicial.registroProf?.trim() || '';
   const registroDivergente = Boolean(registroInicial && registroInicial !== inicial.registroProf);
   async function enviar(evento) {
     evento.preventDefault();
     if (ocupado) return;
     setErro('');
-    const faixasInvalidas = Object.fromEntries((faixas ?? []).flatMap(({ inicio, fim }, indice) =>
+    const faixasInvalidas = Object.fromEntries((somenteCredenciais ? [] : faixas ?? []).flatMap(({ inicio, fim }, indice) =>
       fim <= inicio ? [[`faixa-${indice}-fim`, 'O fim deve ser posterior ao início.']] : []));
     validacao.definirCampos(faixasInvalidas);
     if (Object.keys(faixasInvalidas).length) return;
     const campos = new FormData(evento.currentTarget);
+    if (campos.get('registroProf')?.trim().length > 15) {
+      validacao.definirCampos({ registroProf: 'Informe o número do registro com até 15 caracteres, sem o nome do conselho.' });
+      return;
+    }
     const credenciais = {};
+    if (escolha) credenciais.cboTiss = escolha.codigo;
     for (const [nome, valor] of campos) {
       const valorInicial = nome === 'registroProf' ? registroInicial : inicial[nome];
       const informado = valor.trim() || null;
@@ -81,7 +95,7 @@ function FormCredencial({ inicial, caminho, salvo, cancelar }) {
     }
     setOcupado(true);
     try {
-      const resposta = await api.patch(caminho, { ...credenciais, horariosTrabalho: faixas });
+      const resposta = await api.patch(caminho, somenteCredenciais ? credenciais : { ...credenciais, horariosTrabalho: faixas });
       salvo(resposta.data.user ?? resposta.data.membro);
     } catch (falha) {
       const campos = ['conselhoProfissional', 'conselhoUf', 'registroProf', 'cboTiss', 'horariosTrabalho'];
@@ -108,18 +122,27 @@ function FormCredencial({ inicial, caminho, salvo, cancelar }) {
           {inicial.conselhoUf && !ufs.includes(inicial.conselhoUf) && <option>{inicial.conselhoUf}</option>}
           {ufs.map(uf => <option key={uf}>{uf}</option>)}
         </select><ErroCampo validacao={validacao} campo="conselhoUf" /></label>
-        <label className="tiss-campo">Número do registro<input name="registroProf" aria-label="Número do registro" maxLength={40} defaultValue={registroInicial}
+        <label className="tiss-campo">Número do registro<input name="registroProf" aria-label="Número do registro" maxLength={15} defaultValue={registroInicial}
           {...validacao.campo('registroProf')} /><ErroCampo validacao={validacao} campo="registroProf" /></label>
-        <label className="tiss-campo">CBO<input name="cboTiss" aria-label="CBO" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} defaultValue={inicial.cboTiss ?? ''}
-          {...validacao.campo('cboTiss', 'Informe os seis dígitos do CBO.')} /><ErroCampo validacao={validacao} campo="cboTiss" /></label>
+        <fieldset className="tiss-campo-largo tiss-regras">
+          <legend>Ocupação profissional</legend>
+          {codigo && <p>CBO salvo · {codigo}{atual && ' · ' + atual.nome}</p>}
+          {busca.erro && <ErroAcao mensagem="Não foi possível consultar o CBO salvo. Pesquise novamente." />}
+          {codigo && !busca.carregando && !busca.erro && !atual &&
+            <ErroAcao mensagem="CBO legado inválido ou fora de vigência. Pesquise e selecione a ocupação correta para atualizar." />}
+          <BuscaCboTiss data={data} consultar={buscarOcupacao} ocupado={ocupado} campo={validacao.campo('cboTiss')}
+            valor={escolha?.codigo} selecionar={(codigo, nome) => selecionar(codigo ? { codigo, nome } : null)} />
+          {escolha && <p role="status">CBO selecionado · {escolha.codigo} · {escolha.nome}</p>}
+          <ErroCampo validacao={validacao} campo="cboTiss" />
+        </fieldset>
         {registroDivergente && <p className="tiss-campo-largo small text-muted mb-0">
           Ao salvar, o número exibido será usado no perfil e nas próximas guias.
         </p>}
       </div>
-      <HorariosTrabalho faixas={faixas} validacao={validacao} mudar={novas => {
+      {!somenteCredenciais && <HorariosTrabalho faixas={faixas} validacao={validacao} mudar={novas => {
         validacao.limparCampo('horariosTrabalho');
         mudarFaixas(novas);
-      }} />
+      }} />}
     </fieldset>
     <div className="tiss-form-acoes">
       <ErroAcao mensagem={erro || validacao.resumo} />
@@ -129,7 +152,7 @@ function FormCredencial({ inicial, caminho, salvo, cancelar }) {
   </form>;
 }
 
-export function CredenciaisTiss({ membro, salvo, cancelar }) {
+export function CredenciaisTiss({ membro, salvo, cancelar, proprio = false, somenteCredenciais = false }) {
   const [mensagem, setMensagem] = useState('');
   const carregar = useCallback(async signal => (await api.get('/api/users/me', { signal })).data.user, []);
   const consulta = useConsultaTiss(carregar, !membro);
@@ -140,9 +163,10 @@ export function CredenciaisTiss({ membro, salvo, cancelar }) {
       {erroTiss(consulta.erro, 'Não foi possível consultar os dados profissionais.')}
     </Estado>}
     {mensagem && <Aviso tom="sucesso">{mensagem}</Aviso>}
-    {dados && <FormCredencial inicial={dados} caminho={membro ? `/api/users/membros/${membro._id}` : '/api/users/me'}
+    {dados && <FormCredencial key={[dados._id, dados.cboTiss, dados.numeroRegistroProfissional, dados.conselhoUf, dados.conselhoProfissional].join(':')}
+      somenteCredenciais={somenteCredenciais} inicial={dados} caminho={membro && !proprio ? `/api/users/membros/${membro._id}` : '/api/users/me'}
       cancelar={cancelar} salvo={usuario => {
-        setMensagem('Credenciais e horários salvos.');
+        setMensagem(somenteCredenciais ? 'Credenciais salvas.' : 'Credenciais e horários salvos.');
         if (!membro) consulta.recarregar();
         salvo?.(usuario);
       }} />}

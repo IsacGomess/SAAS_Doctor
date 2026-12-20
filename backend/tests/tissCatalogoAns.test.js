@@ -93,7 +93,7 @@ test('vínculos paginam pela clínica e nunca expõem nome de convênio cruzado 
   t.mock.method(ConvenioOperadora, 'find', filtro => {
     assert.deepEqual(filtro, { clinicaId: 'c1', _id: { $gt: 'anterior' } });
     return consulta([
-      { _id: 'v1', convenioId: 'conv1', operadoraId: 'op1', createdAt: criado },
+      { _id: 'v1', convenioId: 'conv1', operadoraId: 'op1', createdAt: criado, modeloFaturamento: { caraterAtendimento: '1' } },
       { _id: 'v2', convenioId: 'conv2', operadoraId: 'op2', createdAt: criado },
       { _id: 'v3', convenioId: 'conv3', operadoraId: 'op3', createdAt: criado }
     ]);
@@ -111,10 +111,12 @@ test('vínculos paginam pela clínica e nunca expõem nome de convênio cruzado 
     itens: [
       {
         id: 'v1', convenioId: 'conv1', operadoraId: 'op1', criadoEm: criado, convenioNome: 'Convênio legítimo',
+        modeloFaturamento: { caraterAtendimento: '1' },
         convenioAtivo: true, operadoraNome: 'Operadora inativa', operadoraAtiva: false, registroAns: '000007'
       },
       {
         id: 'v2', convenioId: 'conv2', operadoraId: 'op2', criadoEm: criado, convenioNome: null,
+        modeloFaturamento: {},
         convenioAtivo: false, operadoraNome: null, operadoraAtiva: false, registroAns: null
       }
     ],

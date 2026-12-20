@@ -3,7 +3,7 @@ const { Schema, model } = require('mongoose');
 const { z } = require('zod');
 const { conselhos, ufs } = require('../users/user.credenciais.js');
 const { ErroTiss, verificarIndicesUnicos } = require('./tiss.service.js');
-const { versao, termos } = require('./tiss.cbo.json');
+const { normalizar, descricaoCbo, pesquisarCbos, cboVigente, cboProfissional } = require('../users/user.credenciais.js');
 
 const subdoc = { _id: false, strict: 'throw' };
 const conselhosExternos = { ...conselhos, OUTROS: '10' };
@@ -32,7 +32,7 @@ const dadosExternos = z.strictObject({
   nomeConselhoOutro: texto(70).optional(),
   registro: texto(15).optional(),
   uf: z.enum(Object.keys(ufsExternas)).optional(),
-  cbo: z.string().regex(/^\d{6}$/).refine(cbo => cbo !== '999999' && Object.hasOwn(termos, cbo)).optional()
+  cbo: cboProfissional.optional()
 });
 const referenciaContratado = z.strictObject({
   proprio: z.boolean().optional(),
@@ -40,23 +40,6 @@ const referenciaContratado = z.strictObject({
   nome: texto(70).optional(),
   codigoNaoInformado: z.boolean().optional()
 }).refine(v => !(v.proprio && (v.codigo || v.nome || v.codigoNaoInformado)) && !(v.codigo && v.codigoNaoInformado));
-
-const normalizar = texto => texto.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
-function cboVigente(codigo, data) {
-  const termo = termos[codigo];
-  return termo && data >= termo[1] && (!termo[2] || data <= termo[2]);
-}
-
-function pesquisarCbos(q, data) {
-  const texto = normalizar(q);
-  return {
-    versao,
-    itens: Object.entries(termos).filter(([codigo, [nome]]) =>
-      codigo !== '999999' && cboVigente(codigo, data) &&
-      (codigo.startsWith(texto) || normalizar(nome).includes(texto)))
-      .slice(0, 30).map(([codigo, [nome]]) => ({ codigo, nome }))
-  };
-}
 
 function chaveConselho({ conselho, nomeConselhoOutro, uf, registro }) {
   if (conselho && uf && registro && (conselho !== 'OUTROS' || nomeConselhoOutro)) {
@@ -66,7 +49,8 @@ function chaveConselho({ conselho, nomeConselhoOutro, uf, registro }) {
 
 function resumo(doc) {
   const { nome, conselho, nomeConselhoOutro, registro, uf, cbo } = doc.dados;
-  return { id: String(doc._id), nome, conselho, nomeConselhoOutro, registro, uf, cbo, revisao: doc.revisao };
+  return { id: String(doc._id), nome, conselho, nomeConselhoOutro, registro, uf, cbo, cboDescricao: descricaoCbo(cbo),
+    revisao: doc.revisao };
 }
 
 async function buscarSolicitanteExterno(clinicaId, id) {
@@ -131,4 +115,4 @@ async function completarExterno({ clinicaId, usuarioId }, id, { revisao, dados }
 }
 
 module.exports = { SolicitanteExternoTiss, credencialSolicitante, dadosExternos, referenciaContratado, texto,
-  conselhosExternos, ufsExternas, pesquisarCbos, cboVigente, buscarSolicitanteExterno, listarExternos, criarExterno, completarExterno };
+  conselhosExternos, ufsExternas, pesquisarCbos, cboVigente, descricaoCbo, buscarSolicitanteExterno, listarExternos, criarExterno, completarExterno };

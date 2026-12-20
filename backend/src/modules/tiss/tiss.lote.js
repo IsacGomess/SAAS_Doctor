@@ -93,7 +93,13 @@ function dividirLotes(guias, horario, inicio = 1) {
       if (atual) lotes.push(atual);
       atual = materializarLote(numerar(12), [guia], perfil, horario);
       if (atual.arquivo.length > limiteBytes) {
-        throw new ErroTiss(422, 'TISS_GUIA_EXCEDE_LIMITE_ARQUIVO', 'Uma guia excede o limite de arquivo do contrato.');
+        const erro = new ErroTiss(422, 'TISS_GUIA_EXCEDE_LIMITE_ARQUIVO', 'Uma guia excede o limite de arquivo do contrato.');
+        erro.limiteArquivo = {
+          autorizacaoId: guia.autorizacaoId, codigoContrato: perfil.codigoContrato, contratoVersao: perfil.contratoVersao,
+          formato: atual.metadados.formato, arquivoBytes: atual.arquivo.length, limiteBytes,
+          limiteDoSistema: limiteBytes === LIMITE_XML
+        };
+        throw erro;
       }
     }
     if (atual) lotes.push(atual);

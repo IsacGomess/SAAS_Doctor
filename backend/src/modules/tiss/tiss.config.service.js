@@ -1,5 +1,7 @@
 const { createHash } = require('node:crypto');
 const Patient = require('../patients/patient.model.js');
+const Clinica = require('../clinics/clinic.model.js');
+const User = require('../users/user.model.js');
 const Convenio = require('../convenios/convenio.model.js');
 const { AutorizacaoTiss } = require('./tiss.autorizacao.model.js');
 const { EmissaoTiss } = require('./tiss.emissao.model.js');
@@ -8,7 +10,7 @@ const {
   CoberturaPacienteTiss, TermoTussTiss, ConvenioOperadora
 } = require('./tiss.models.js');
 const { ErroTiss, verificarIndicesUnicos } = require('./tiss.service.js');
-const { gravarRevisaoParaEmissao } = require('./tiss.emissao.guarda.js');
+const { gravarComGuarda, gravarRevisaoParaEmissao } = require('./tiss.emissao.guarda.js');
 const { campoTussNaData, catalogoPublicado } = require('./tiss.busca-tuss.js');
 
 const publicados = { rascunho: { $ne: true } };
@@ -133,11 +135,16 @@ function dadosContrato(doc, detalhar, vigencia = doc.vigencia) {
       guiaUnicaPorAutorizacao: regra.guiaUnicaPorAutorizacao,
       exigirComprovacao: regra.exigirComprovacao,
       permitirValorZero: regra.permitirValorZero,
-      exigirAssinaturaDigital: regra.exigirAssinaturaDigital
+      exigirAssinaturaDigital: regra.exigirAssinaturaDigital,
+      modeloFaturamento: regra.modeloFaturamento ?? {},
+      credenciamentosExecutantes: (regra.credenciamentosExecutantes ?? []).map(item => ({
+        profissionalId: String(item.profissionalId), codigoPrestador: item.codigoPrestador,
+        codigoTuss: item.codigoTuss, grauPart: item.grauPart
+      }))
     } : null,
     catalogoTussVersao: doc.catalogoTussVersao ?? null,
-    tarifas: (doc.tarifas ?? []).map(({ codigoTuss, valorCentavos, exigeAutorizacao }) => ({
-      codigoTuss, valorCentavos, exigeAutorizacao: exigeAutorizacao ?? null
+    tarifas: (doc.tarifas ?? []).map(({ codigoTuss, valorCentavos, exigeAutorizacao, honorarios, grauPart, exigeIndicacaoClinica, exigeDadosCirurgicos }) => ({
+      codigoTuss, valorCentavos, exigeAutorizacao: exigeAutorizacao ?? null, honorarios, grauPart, exigeIndicacaoClinica, exigeDadosCirurgicos
     }))
   };
 }
@@ -340,6 +347,26 @@ async function salvarContrato(contexto, entrada) {
       throw new ErroTiss(422, 'TISS_TARIFAS_INVALIDAS', 'Informe valores positivos ou habilite a regra de tarifa zero.');
     }
     dados.nome ??= anterior?.nome;
+    if (anterior) {
+      const antigas = new Map((anterior.tarifas ?? []).map(item => [item.codigoTuss, item]));
+      dados.tarifas = dados.tarifas.map(item => {
+        const antiga = antigas.get(item.codigoTuss);
+        return { ...item, ...Object.fromEntries(['honorarios', 'grauPart', 'exigeIndicacaoClinica', 'exigeDadosCirurgicos']
+          .filter(campo => item[campo] === undefined && antiga?.[campo] !== undefined).map(campo => [campo, antiga[campo]])) };
+      });
+    }
+    if (dados.regras.modeloFaturamento === undefined && anterior?.regras?.modeloFaturamento) {
+      dados.regras = { ...dados.regras, modeloFaturamento: anterior.regras.modeloFaturamento };
+    }
+    const credenciamentos = dados.regras.credenciamentosExecutantes ?? anterior?.regras?.credenciamentosExecutantes;
+    if (credenciamentos) dados.regras = { ...dados.regras, credenciamentosExecutantes: credenciamentos };
+    if (credenciamentos?.length) {
+      await exigirProfissionaisCredenciamento(clinicaId, credenciamentos);
+      const codigos = new Set(dados.tarifas.map(item => item.codigoTuss));
+      if (credenciamentos.some(item => item.codigoTuss && !codigos.has(item.codigoTuss))) {
+        throw new ErroTiss(422, 'TISS_CREDENCIAMENTO_SEM_TARIFA', 'Associe a participação a um procedimento deste contrato.');
+      }
+    }
     if (dados.tarifas.length && !dados.catalogoTussVersao) {
       const catalogo = await catalogoPublicado(undefined, dados.vigencia.inicio);
       dados.catalogoTussVersao = catalogo.versao;
@@ -375,17 +402,80 @@ async function listarCoberturas(clinicaId, pacienteId, pagina) {
   return listar(CoberturaPacienteTiss, { clinicaId, pacienteId }, pagina, dadosCobertura, '+auditoria +carteira');
 }
 
+async function consultarModeloGlobal(clinicaId, um = lerUm) {
+  const clinica = await um(Clinica, { _id: clinicaId }, 'tissModeloFaturamento');
+  return clinica?.tissModeloFaturamento ?? {};
+}
+
+// A função administrativa não impede o atendimento pela agenda.
+const filtroExecutantes = clinicaId => ({ clinicaId, isActive: true, role: { $ne: 'recepcionista' } });
+
+async function listarProfissionaisCredenciamento(clinicaId) {
+  const profissionais = await User.find(filtroExecutantes(clinicaId))
+    .select('name').sort('name _id').read('primary').lean();
+  return profissionais.map(({ _id, name }) => ({ id: String(_id), nome: name }));
+}
+
+async function exigirProfissionaisCredenciamento(clinicaId, credenciamentos, sessao) {
+  const ids = [...new Set(credenciamentos.map(item => String(item.profissionalId)))];
+  if (!ids.length) return;
+  const consulta = User.find({ _id: { $in: ids }, ...filtroExecutantes(clinicaId) }).select('_id').read('primary');
+  if (sessao) consulta.session(sessao);
+  if ((await consulta.lean()).length !== ids.length) {
+    throw new ErroTiss(404, 'TISS_PROFISSIONAL_INDISPONIVEL', 'Selecione um profissional ativo da clínica que possa atender pela agenda.');
+  }
+}
+
+async function listarCredenciamentosConvenio(clinicaId, convenioId) {
+  const vinculo = await lerUm(ConvenioOperadora, { clinicaId, convenioId }, 'credenciamentosExecutantes');
+  if (!vinculo) throw convenioIndisponivel();
+  return vinculo.credenciamentosExecutantes ?? [];
+}
+
+async function salvarCredenciamentosConvenio(clinicaId, convenioId, credenciamentos) {
+  return gravarComGuarda(clinicaId, async sessao => {
+    await exigirProfissionaisCredenciamento(clinicaId, credenciamentos, sessao);
+    const atualizado = await ConvenioOperadora.findOneAndUpdate({ clinicaId, convenioId },
+      { $set: { credenciamentosExecutantes: credenciamentos } },
+      { runValidators: true, returnDocument: 'after', session: sessao }).select('credenciamentosExecutantes').lean();
+    if (!atualizado) throw convenioIndisponivel();
+    return atualizado.credenciamentosExecutantes;
+  });
+}
+
+function convenioIndisponivel() {
+  return new ErroTiss(404, 'TISS_CONVENIO_INDISPONIVEL', 'Convênio vinculado indisponível nesta clínica.');
+}
+
+async function salvarModeloFaturamento(clinicaId, { convenioId, valores }) {
+  const modelo = convenioId ? ConvenioOperadora : Clinica;
+  const filtro = convenioId ? { clinicaId, convenioId } : { _id: clinicaId };
+  const campo = convenioId ? 'modeloFaturamento' : 'tissModeloFaturamento';
+  const alteracao = Object.keys(valores).length ? { $set: { [campo]: valores } } : { $unset: { [campo]: 1 } };
+  return gravarComGuarda(clinicaId, async sessao => {
+    const atualizado = await modelo.findOneAndUpdate(filtro, alteracao, {
+      runValidators: true, returnDocument: 'after', session: sessao
+    }).select(campo).lean();
+    if (!atualizado) throw new ErroTiss(404, 'TISS_MODELO_ESCOPO_INDISPONIVEL', 'Clínica ou convênio vinculado indisponível.');
+    return atualizado[campo] ?? {};
+  });
+}
+
 function lerUm(modelo, filtro, campos) {
   return modelo.findOne(filtro).select(campos).read('primary').lean();
 }
 
-async function operadoraDoConvenio(clinicaId, convenioId, um = lerUm) {
+async function vinculoAtivoDoConvenio(clinicaId, convenioId, um = lerUm) {
   const convenio = await um(Convenio, { clinicaId, _id: convenioId, ativo: true }, '_id');
   if (!convenio) return null;
-  const vinculo = await um(ConvenioOperadora, { clinicaId, convenioId }, 'operadoraId');
+  const vinculo = await um(ConvenioOperadora, { clinicaId, convenioId }, 'operadoraId modeloFaturamento credenciamentosExecutantes');
   if (!vinculo) return null;
   const operadora = await um(OperadoraTiss, { _id: vinculo.operadoraId, ativa: true }, '_id');
-  return operadora?._id ?? null;
+  return operadora ? { ...vinculo, operadoraId: operadora._id } : null;
+}
+
+async function operadoraDoConvenio(clinicaId, convenioId, um = lerUm) {
+  return (await vinculoAtivoDoConvenio(clinicaId, convenioId, um))?.operadoraId ?? null;
 }
 
 async function contratosDisponiveis(clinicaId, operadoraId, data) {
@@ -510,6 +600,8 @@ async function salvarCobertura(contexto, entrada) {
 }
 
 module.exports = {
+  consultarModeloGlobal, salvarModeloFaturamento, vinculoAtivoDoConvenio, listarProfissionaisCredenciamento,
+  listarCredenciamentosConvenio, salvarCredenciamentosConvenio,
   listarCadastro, criarCadastro, listarContratos, consultarContrato, salvarContrato, consultarTarifa,
   listarCoberturas, consultarCobertura, salvarCobertura, consultarTermo, consultarCodigosTuss, consultarTermosTuss,
   resolverCoberturaVigente, revisaoNaData, autorizacaoExigida, operadoraDoConvenio, listarContratosElegiveis, tarifaValida

@@ -27,6 +27,7 @@ function AreaFaturamento({ capacidades }) {
   const podeBaixar = capacidades.includes(capacidadesTiss.exportar);
   const [ativa, setAtiva] = useState(podeFaturar ? 'fila' : 'configuracoes');
   const [contrato, setContrato] = useState(null);
+  const [versaoConfiguracao, setVersaoConfiguracao] = useState(0);
   const botoes = useRef(new Map());
 
   function navegarTeclado(evento, indice) {
@@ -55,7 +56,8 @@ function AreaFaturamento({ capacidades }) {
     </div>
     {abas.map(([id]) => <section key={id} id={`tiss-painel-${id}`} role="tabpanel" tabIndex={0}
       aria-labelledby={`tiss-aba-${id}`} hidden={ativa !== id} className="tiss-painel-aba">
-      {id === 'fila' && (podeFaturar ? <FilaTiss podeBaixar={podeBaixar} podeComprovar={capacidades.includes(capacidadesTiss.autorizar)}
+      {id === 'fila' && (podeFaturar ? <FilaTiss ativa={ativa === 'fila'} versaoConfiguracao={versaoConfiguracao}
+        podeBaixar={podeBaixar} podeComprovar={capacidades.includes(capacidadesTiss.autorizar)}
         abrirLotes={() => setAtiva('lotes')} abrirContrato={podeConfigurar ? codigo => { setContrato(codigo); setAtiva('configuracoes'); } : null} />
         : <div className="tiss-superficie"><AcessoRestrito /></div>)}
       {id === 'lotes' && ativa === id && (podeFaturar ? <LotesTiss podeBaixar={podeBaixar} />
@@ -66,7 +68,8 @@ function AreaFaturamento({ capacidades }) {
           A consulta e o registro de protocolos, recebimentos e glosas ainda não estão disponíveis.
         </Estado> : <AcessoRestrito />}
       </div>}
-      {id === 'configuracoes' && ativa === id && (podeConfigurar ? <ConfiguracoesTiss inicial={contrato} />
+      {id === 'configuracoes' && ativa === id && (podeConfigurar ? <ConfiguracoesTiss inicial={contrato}
+        aoAlterar={() => setVersaoConfiguracao(versao => versao + 1)} />
         : <div className="tiss-superficie"><AcessoRestrito configurar /></div>)}
     </section>)}
   </>;

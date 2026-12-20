@@ -1,11 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
-const { mkdtemp, rm } = require('node:fs/promises');
-const { tmpdir } = require('node:os');
-const { join } = require('node:path');
+const { disponivel, prepararXsd } = require('./fixtures/xsdTiss.cjs');
 const mongoose = require('mongoose');
 const Patient = require('../src/modules/patients/patient.model.js');
+const Clinica = require('../src/modules/clinics/clinic.model.js');
+const Convenio = require('../src/modules/convenios/convenio.model.js');
 const User = require('../src/modules/users/user.model.js');
 const Evolution = require('../src/modules/patients/evolution.model.js');
 const { ExecucaoAssistencial } = require('../src/modules/patients/execucao.model.js');
@@ -14,7 +13,7 @@ const { validarXmls } = require('../src/modules/tiss/tiss.xsd.js');
 const { AutorizacaoTiss } = require('../src/modules/tiss/tiss.autorizacao.model.js');
 const {
   CoberturaPacienteTiss, ContratoTissVersao, OperadoraTiss, EntidadeFaturadoraTiss, UnidadeExecutanteTiss,
-  CatalogoTussTiss, TermoTussTiss
+  CatalogoTussTiss, TermoTussTiss, ConvenioOperadora
 } = require('../src/modules/tiss/tiss.models.js');
 const { EmissaoTiss, SequenciaEmissaoTiss, GuardaEmissaoTiss } = require('../src/modules/tiss/tiss.emissao.model.js');
 const { prepararGuias, dataHoraEmissao } = require('../src/modules/tiss/tiss.preparo.js');
@@ -78,16 +77,76 @@ function preparar(t) {
   executarLeitura(t, Patient, { _id: id(3), name: 'Pessoa Sintética' });
   executarLeitura(t, User, { _id: id(4), name: 'Profissional Sintética', conselhoProfissional: 'CREFITO',
     numeroRegistroProfissional: '00001', conselhoUf: 'PE' });
-  executarLeitura(t, CoberturaPacienteTiss, { codigo: 'SIM-COB', codigoContrato: 'SIM-C', versao: 1,
-    carteira: '000012345', vigencia: { inicio: '2026-10-01', fim: null } });
+  const cobertura = { codigo: 'SIM-COB', codigoContrato: 'SIM-C', versao: 1,
+    carteira: '000012345', vigencia: { inicio: '2026-10-01', fim: null } };
+  executarLeitura(t, CoberturaPacienteTiss, cobertura);
+  const clinica = {};
+  t.mock.method(Clinica, 'findOne', filtro => consulta(() => filtro._id === contexto.clinicaId ? clinica : null));
   executarLeitura(t, ContratoTissVersao, contrato);
   executarLeitura(t, OperadoraTiss, { registroAns: '001234' });
   executarLeitura(t, EntidadeFaturadoraTiss, { _id: id(6), nome: 'Clínica A & B' });
   executarLeitura(t, UnidadeExecutanteTiss, { _id: id(8), cnes: '0000001' });
   executarLeitura(t, CatalogoTussTiss, { sha256: 'a'.repeat(64) });
   executarLeitura(t, TermoTussTiss, { termo: 'Sessão sintética' });
-  return { autorizacao, contrato };
+  return { autorizacao, contrato, cobertura, clinica };
 }
+
+test('modelos completam campos por vigência e escopo, preservando complementos da guia', async t => {
+  const { clinica, contrato, cobertura } = preparar(t);
+  cobertura.convenioId = id(40);
+  executarLeitura(t, Convenio, { _id: cobertura.convenioId });
+  executarLeitura(t, ConvenioOperadora, { operadoraId: id(5), modeloFaturamento: { regimeAtendimento: '02', seriado: true } });
+  OperadoraTiss.findOne.mock.mockImplementation(() => consulta(() => ({ _id: id(5), registroAns: '001234' })));
+  clinica.tissModeloFaturamento = { tipoAtendimento: '03', regimeAtendimento: '03', caraterAtendimento: '1',
+    atendimentoRN: 'S', indicacaoAcidente: '0', viaAcesso: '1', cboSolicitante: '999999' };
+  contrato.regras.modeloFaturamento = { regimeAtendimento: '01' };
+  const { tipoAtendimento, caraterAtendimento, regimeAtendimento, seriado, ...individuais } = dados;
+  const selecaoComModelo = [{ ...selecao[0], dados: { ...individuais, seriado: false } }];
+  const plano = await prepararGuias(contexto, selecaoComModelo, agora);
+  assert.deepEqual(plano.pendencias, []);
+  const [guia] = plano.guias;
+  assert.equal(guia.seriado, false);
+  assert.equal(guia.contexto.atendimentoRN, 'N');
+  assert.equal(guia.contexto.indicacaoAcidente, '9');
+  assert.equal(guia.contexto.dataSolicitacao, dados.dataSolicitacao);
+  assert.equal(guia.itens[0].viaAcesso, undefined);
+  assert.equal(guia.solicitante.cbo, '223605');
+  assert.deepEqual(guia.camposDoModelo, {
+    regimeAtendimento: { valor: '01', origem: 'contrato' },
+    tipoAtendimento: { valor: '03', origem: 'global' },
+    caraterAtendimento: { valor: '1', origem: 'global' }
+  });
+  delete contrato.regras.modeloFaturamento;
+  const porConvenio = await prepararGuias(contexto, selecaoComModelo, agora);
+  assert.equal(porConvenio.guias[0].contexto.regimeAtendimento, '02');
+  assert.equal(porConvenio.modelosAplicados[0].campos.regimeAtendimento.origem, 'convenio');
+  const cirurgia = await prepararGuias(contexto, [{ ...selecaoComModelo[0],
+    dados: { ...selecaoComModelo[0].dados, tipoAtendimento: '02' } }], agora);
+  assert.ok(cirurgia.pendencias.some(item => item.code === 'TISS_DADOS_CIRURGICOS_NECESSARIOS'));
+});
+
+test('modelo global completa os quatro seletores sem separar séries e respeita decisões individuais', async t => {
+  const { clinica, contrato, autorizacao } = preparar(t);
+  const global = { tipoAtendimento: '03', caraterAtendimento: '1', regimeAtendimento: '01', seriado: true };
+  clinica.tissModeloFaturamento = global;
+  contrato.regras.separarSeriados = false;
+  contrato.regras.modeloFaturamento = { tipoAtendimento: '', regimeAtendimento: null, solicitanteDoContrato: true };
+  const entrada = { atendimentoRN: 'N', indicacaoAcidente: '9', dataSolicitacao: dados.dataSolicitacao,
+    indicacaoClinica: dados.indicacaoClinica, cboSolicitante: dados.cboSolicitante };
+  const conferir = ajustes => prepararGuias(contexto, [{ autorizacaoId: id(7), dados: { ...entrada, ...ajustes } }], agora);
+  const plano = await conferir({});
+  assert.deepEqual(plano.pendencias, []);
+  for (const [campo, valor] of Object.entries(global)) {
+    assert.equal(plano.guias[0].contexto[campo], valor);
+    assert.deepEqual(plano.modelosAplicados[0].campos[campo], { valor, origem: 'global' });
+  }
+  assert.equal(plano.guias[0].solicitante.codigoPrestador, contrato.codigoPrestador);
+  autorizacao.contratadoSolicitante = { codigo: 'OUTRO', nome: 'Prestador sintético' };
+  const ajustado = await conferir({ seriado: false, regimeAtendimento: '02' });
+  assert.equal(ajustado.guias[0].seriado, false);
+  assert.equal(ajustado.guias[0].contexto.regimeAtendimento, '02');
+  assert.equal(ajustado.guias[0].solicitante.codigoPrestador, 'OUTRO');
+});
 
 test('prévia prioriza o CBO real do solicitante interno sobre um complemento avulso', async t => {
   const { autorizacao } = preparar(t);
@@ -95,9 +154,10 @@ test('prévia prioriza o CBO real do solicitante interno sobre um complemento av
     name: 'Profissional sintética', conselhoProfissional: 'CREFITO', conselhoUf: 'PE',
     numeroRegistroProfissional: '00001', cboTiss: '223605'
   })));
-  autorizacao.solicitante = { nome: 'Nome preservado' };
+  autorizacao.solicitante = { nome: 'Nome preservado', cbo: '000000' };
   const plano = await prepararGuias(contexto, [{ ...selecao[0], dados: { ...dados, cboSolicitante: '225125' } }], agora);
   assert.equal(plano.guias[0].solicitante.cbo, '223605');
+  assert.equal(plano.guias[0].solicitante.origemCbo, 'cadastro_interno');
 });
 
 test('prévia agrupa sessões de competências diferentes conforme a revisão e valida regras de série', async t => {
@@ -124,6 +184,15 @@ test('prévia agrupa sessões de competências diferentes conforme a revisão e 
   assert.ok((await prepararGuias(contexto, parcial, agora)).pendencias.some(p => p.code === 'TISS_AUTORIZACAO_INCOMPLETA'));
 });
 
+test('validade da senha documentada prevalece sobre o complemento e bloqueia sessão posterior', async t => {
+  const { autorizacao } = preparar(t);
+  autorizacao.solicitacaoOriginal = { validadeSenha: '2026-10-16' };
+  const previa = await preverEmissao(contexto, [{ ...selecao[0], dados: { ...dados, validadeSenha: '2026-11-25' } }], agora);
+  assert.equal(previa.valida, false);
+  assert.equal(previa.previewToken, null);
+  assert.equal(previa.pendencias.filter(item => item.code === 'TISS_SENHA_FORA_DA_VALIDADE').length, 2);
+});
+
 test('preparação lista dados ausentes, tarifa e sessão já faturada sem emitir token', async t => {
   const { autorizacao, contrato } = preparar(t);
   const incompleta = [{ ...selecao[0], dados: {} }];
@@ -139,6 +208,25 @@ test('preparação lista dados ausentes, tarifa e sessão já faturada sem emiti
   autorizacao.eventos.push({ ...autorizacao.eventos[1], tipo: 'faturamento' });
   const explicita = [{ ...selecao[0], sessoesIds: [id(11)] }];
   assert.ok((await preverEmissao(contexto, explicita, agora)).pendencias.some(p => p.code === 'TISS_SESSAO_JA_COBRADA'));
+});
+
+test('prévia localiza a autorização e distingue limite de remessa de erro XSD', async t => {
+  const { contrato } = preparar(t);
+  contrato.regras.limiteArquivoBytes = 50;
+  for (const formato of ['xml', 'zip']) {
+    contrato.formatoRemessa = formato;
+    const previa = await preverEmissao(contexto, selecao, agora);
+    assert.equal(previa.valida, false);
+    assert.equal(previa.previewToken, null);
+    const [erro] = previa.pendencias;
+    assert.equal(erro.code, 'TISS_GUIA_EXCEDE_LIMITE_ARQUIVO');
+    assert.equal(erro.campo, 'limiteArquivoBytes');
+    assert.equal(erro.autorizacaoId, selecao[0].autorizacaoId);
+    assert.equal(erro.codigoContrato, contrato.codigo);
+    assert.equal(erro.formato, formato);
+    assert.equal(erro.limiteBytes, 50);
+    assert.ok(erro.arquivoBytes > erro.limiteBytes);
+  }
 });
 
 test('divisão respeita teto de 50, limite em bytes e formato ZIP com o XML entregue intacto', async t => {
@@ -235,55 +323,141 @@ function persistenciaEmissao(t, autorizacao) {
   return { emissoes, estado };
 }
 
-const pacote = process.env.TISS_TEST_XSD_ZIP;
 test('dez sessões da mesma autorização preservam cinco execuções por profissional na mesma guia', async t => {
-  const { autorizacao } = preparar(t);
+  const { autorizacao, clinica, contrato, cobertura } = preparar(t);
+  cobertura.convenioId = id(40);
+  executarLeitura(t, Convenio, { _id: cobertura.convenioId });
+  const vinculo = { operadoraId: id(5), credenciamentosExecutantes: [] };
+  executarLeitura(t, ConvenioOperadora, vinculo);
+  OperadoraTiss.findOne.mock.mockImplementation(() => consulta(() => ({ _id: id(5), registroAns: '001234' })));
+  clinica.tissModeloFaturamento = { regimeAtendimento: '01' };
   autorizacao.procedimentos[0].quantidadeAutorizada = 10;
+  autorizacao.solicitanteId = id(9);
+  autorizacao.solicitante = { nome: 'Solicitante interno', cbo: '000000' };
+  let corrigido = false;
   const execucoes = new Map();
-  const linhas = [];
   autorizacao.eventos = Array.from({ length: 10 }, (_, i) => {
     const origem = {
       execucaoId: id(100 + i), itemId: id(200 + i), agendamentoId: id(300 + i), executanteId: i < 5 ? id(4) : id(5),
-      confirmadaPor: id(2), confirmadaEm: agora, horaInicial: '08:00:00', horaFinal: '08:30:00'
+      confirmadaPor: id(2), confirmadaEm: agora, horaInicial: (19 - i) + ':00:00', horaFinal: (19 - i) + ':30:00'
     };
     execucoes.set(origem.execucaoId, {
       _id: origem.execucaoId, ...origem, pacienteId: autorizacao.pacienteId, modalidade: 'convenio',
-      credencialExecutante: { name: i < 5 ? 'Executante Alfa' : 'Executante Beta',
+      credencialExecutante: { cboTiss: '000000', name: i < 5 ? 'Executante Alfa' : 'Executante Beta',
         numeroRegistroProfissional: i < 5 ? '10000' : '20000' },
       dataRealizacao: '2026-10-17', itens: [{ ...origem, _id: origem.itemId, codigoTuss }]
     });
     const sessaoId = id(400 + i);
-    linhas.push({ sessaoId, equipe: [{ profissionalId: origem.executanteId, codigoPrestador: '000007', grauPart: '12' }] });
     return { tipo: 'realizacao', sessaoId, codigoTuss, dataRealizacao: '2026-10-17', referencia: 'sim:' + i,
       origemAssistencial: origem, auditoria: { atorId: id(2), registradoEm: agora } };
   });
   t.mock.method(ExecucaoAssistencial, 'findOne', filtro => consulta(() => execucoes.get(filtro._id)));
-  User.findOne.mock.mockImplementation(() => consulta(() => ({
-    name: 'Nome após revisão cadastral', cboTiss: '223605', conselhoProfissional: 'CREFITO',
-    conselhoUf: 'PE', numeroRegistroProfissional: '30000'
-  })));
+  User.findOne.mock.mockImplementation(filtro => consulta(() => {
+    assert.equal(filtro.clinicaId, contexto.clinicaId);
+    if (String(filtro._id) === id(9)) return {
+      name: 'Solicitante interno', cboTiss: '225125', conselhoProfissional: 'CRM',
+      conselhoUf: 'PE', numeroRegistroProfissional: '30000'
+    };
+    return { name: 'Nome após revisão cadastral', cboTiss: String(filtro._id) === id(5) && !corrigido ? '000000' : '223605',
+      conselhoProfissional: 'CREFITO', conselhoUf: 'PE', numeroRegistroProfissional: '30000' };
+  }));
+  const ambulatorial = await prepararGuias(contexto, selecao, agora);
+  assert.deepEqual(ambulatorial.pendencias, []);
+  assert.equal(ambulatorial.guias[0].itens.filter(item => item.origem.executanteId === id(4)).length, 5);
+  assert.equal(ambulatorial.guias[0].itens.filter(item => item.origem.executanteId === id(5)).length, 5);
+  assert.deepEqual(ambulatorial.guias[0].itens.map(item => item.horaInicial),
+    Array.from({ length: 10 }, (_, i) => (10 + i) + ':00:00'));
+  assert.equal(ambulatorial.credenciaisDasSessoes.filter(item => item.executante.semIdentificacaoNaTarifa).length, 10);
+  const [semHonorarios] = dividirLotes(ambulatorial.guias, dataHoraEmissao(agora), 1);
+  assert.doesNotMatch(semHonorarios.xml.toString('latin1'), /<ans:equipeSadt>/);
+  assert.doesNotMatch(semHonorarios.xml.toString('latin1'), /<ans:(viaAcesso|tecnicaUtilizada)>/);
+  contrato.tarifas[0].honorarios = 'equipe';
   const incompleto = await prepararGuias(contexto, selecao, agora);
-  assert.equal(incompleto.pendencias.filter(item => item.code === 'TISS_EXECUTANTE_NA_EQUIPE').length, 10);
-  const plano = await prepararGuias(contexto, [{ ...selecao[0], linhas }], agora);
+  assert.equal(incompleto.pendencias.filter(item => item.code === 'TISS_CREDENCIAMENTO_EXECUTANTE_NECESSARIO').length, 2);
+  assert.equal(incompleto.pendencias.filter(item => item.code === 'TISS_GRAU_PARTICIPACAO_NECESSARIO').length, 2);
+  assert.ok(incompleto.pendencias.every(item => !item.sessaoId));
+  assert.deepEqual(incompleto.pendencias.filter(p => p.code === 'TISS_CBO_EXECUTANTE_INCOMPATIVEL').map(p => p.profissionalId), [id(5)]);
+  corrigido = true;
+  vinculo.credenciamentosExecutantes.push({ profissionalId: id(4), codigoPrestador: '004040' },
+    { profissionalId: id(5), codigoPrestador: '002020' });
+  contrato.regras.credenciamentosExecutantes = [
+    { profissionalId: id(4), codigoPrestador: '001010' },
+    { profissionalId: id(4), codigoTuss, grauPart: '12' }, { profissionalId: id(5), codigoTuss, grauPart: '11' }
+  ];
+  const dadosSemRegime = { ...dados };
+  delete dadosSemRegime.regimeAtendimento;
+  const plano = await prepararGuias(contexto, [{ ...selecao[0], dados: dadosSemRegime }], agora);
   assert.deepEqual(plano.pendencias, []);
   assert.equal(plano.guias.length, 1);
   assert.equal(plano.guias[0].itens.length, 10);
   const [lote] = dividirLotes(plano.guias, dataHoraEmissao(agora), 1);
   const xml = lote.xml.toString('latin1');
+  assert.match(xml, /<ans:regimeAtendimento>01<\/ans:regimeAtendimento>/);
   for (const nome of ['Executante Alfa', 'Executante Beta']) assert.equal(xml.split(`<ans:nomeProf>${nome}</ans:nomeProf>`).length - 1, 5);
   for (const registro of ['10000', '20000']) assert.equal(xml.split(`<ans:numeroConselhoProfissional>${registro}</ans:numeroConselhoProfissional>`).length - 1, 5);
-  if (pacote) {
-    const pasta = await mkdtemp(join(tmpdir(), 'med1-tiss-xsd-executantes-'));
-    t.after(() => rm(pasta, { recursive: true, force: true }));
-    const esquema = join(pasta, 'schema');
-    execFileSync('python3', [join(__dirname, '../scripts/preparar-xsd-tiss.py'), pacote, esquema]);
-    await validarXmls('04.03.00', [lote.xml], esquema);
-  }
+  for (const codigo of ['001010', '002020']) assert.equal(xml.split(`<ans:codigoPrestadorNaOperadora>${codigo}</ans:codigoPrestadorNaOperadora>`).length - 1, 5);
+  for (const grau of ['12', '11']) assert.equal(xml.split(`<ans:grauPart>${grau}</ans:grauPart>`).length - 1, 5);
+  vinculo.modeloFaturamento = { identificacaoExecutante: 'cpf' };
+  const semCpf = await prepararGuias(contexto, selecao, agora);
+  assert.equal(semCpf.pendencias.filter(p => p.code === 'TISS_CPF_EXECUTANTE_NECESSARIO').length, 2);
+  assert.ok(semCpf.pendencias.every(p => p.convenioId === cobertura.convenioId));
+  vinculo.credenciamentosExecutantes[0].cpf = '52998224725';
+  vinculo.credenciamentosExecutantes[1].cpf = '11144477735';
+  Object.assign(clinica.tissModeloFaturamento, { tipoAtendimento: '03', caraterAtendimento: '1', seriado: true });
+  autorizacao.contratadoSolicitante = { proprio: true };
+  autorizacao.solicitacaoOriginal = {
+    guiaPrincipal: '12345', tipoIdent: '03', dataSolicitacao: '2026-09-30',
+    atendimentoRN: 'N', indicacaoAcidente: '9', indicacaoClinica: 'Terapia sintética'
+  };
+  delete vinculo.credenciamentosExecutantes[1].codigoPrestador;
+  const porCpf = await prepararGuias(contexto, [{ autorizacaoId: id(7) }], agora);
+  assert.deepEqual(porCpf.pendencias, []);
+  assert.equal(porCpf.guias[0].solicitante.codigoPrestador, contrato.codigoPrestador);
+  assert.equal(porCpf.guias[0].solicitante.nomeContratado, 'Clínica A & B');
+  assert.equal(porCpf.guias[0].solicitante.cbo, '225125');
+  assert.equal(porCpf.guias[0].solicitante.nome, 'Solicitante interno');
+  assert.equal(autorizacao.solicitante.cbo, '000000');
+  assert.ok([...execucoes.values()].every(item => item.credencialExecutante.cboTiss === '000000'));
+  assert.doesNotMatch(JSON.stringify(porCpf.credenciaisDasSessoes), /52998224725|11144477735/);
+  assert.equal(porCpf.guias[0].camposDoModelo.identificacaoExecutante.origem, 'convenio');
+  const [loteCpf] = dividirLotes(porCpf.guias, dataHoraEmissao(agora), 1);
+  const conteudo = loteCpf.xml.toString('latin1');
+  assert.match(conteudo, /<ans:guiaPrincipal>12345</);
+  assert.match(conteudo, /<ans:tipoIdent>03</);
+  assert.deepEqual([...conteudo.matchAll(/<ans:cpfContratado>([0-9]+)</g)].map(m => m[1]),
+    [...Array(5).fill('11144477735'), ...Array(5).fill('52998224725')]);
+  contrato.regras.modeloFaturamento = { identificacaoExecutante: 'codigo' };
+  const semCodigo = await prepararGuias(contexto, selecao, agora);
+  assert.deepEqual(semCodigo.pendencias.filter(p => p.code === 'TISS_CREDENCIAMENTO_EXECUTANTE_NECESSARIO')
+    .map(p => p.profissionalId), [id(5)]);
+  vinculo.credenciamentosExecutantes[1].codigoPrestador = '002020';
+  contrato.tarifas[0].honorarios = 'individual';
+  contrato.tarifas[0].grauPart = '12';
+  contrato.regras.credenciamentosExecutantes.splice(1, 1);
+  const comGrau = await prepararGuias(contexto, selecao, agora);
+  assert.deepEqual(comGrau.pendencias, []);
+  assert.deepEqual(comGrau.guias[0].itens.map(item => item.equipe[0].grauPart),
+    [...Array(5).fill('11'), ...Array(5).fill('12')]);
+  contrato.regras.credenciamentosExecutantes.splice(1);
+  delete contrato.tarifas[0].grauPart;
+  const semGrau = await prepararGuias(contexto, selecao, agora);
+  assert.equal(semGrau.pendencias.filter(p => p.code === 'TISS_GRAU_PARTICIPACAO_NECESSARIO').length, 2);
+  contrato.tarifas[0].honorarios = 'identificacao';
+  const individual = await prepararGuias(contexto, selecao, agora);
+  assert.deepEqual(individual.pendencias, []);
+  const [comIdentificacao] = dividirLotes(individual.guias, dataHoraEmissao(agora), 1);
+  assert.equal(comIdentificacao.xml.toString('latin1').split('<ans:equipeSadt>').length - 1, 10);
+  assert.doesNotMatch(comIdentificacao.xml.toString('latin1'), /<ans:(grauPart|cpfContratado)>/);
+  const [lotePadrao] = dividirLotes(comGrau.guias, dataHoraEmissao(agora), 1);
+  const documentos = [semHonorarios.xml, lote.xml, loteCpf.xml, comIdentificacao.xml, lotePadrao.xml];
+  if (disponivel) await validarXmls('04.03.00', documentos, await prepararXsd(t));
 });
 
 test('execução da agenda entra no XML somente com a comprovação exigida e sem consultar evolução', async t => {
   const { autorizacao, contrato } = preparar(t);
   contrato.regras.exigirComprovacao = true;
+  contrato.tarifas[0].honorarios = 'identificacao';
+  contrato.regras.credenciamentosExecutantes = [{ profissionalId: id(4), codigoPrestador: '000099' }];
   const [realizacao, comprovacao] = autorizacao.eventos;
   autorizacao.eventos = [realizacao];
   const origem = {
@@ -293,6 +467,7 @@ test('execução da agenda entra no XML somente com a comprovação exigida e se
   realizacao.origemAssistencial = origem;
   const execucao = {
     _id: origem.execucaoId, agendamentoId: origem.agendamentoId, pacienteId: autorizacao.pacienteId,
+    credencialExecutante: { name: 'Executante da agenda', cboTiss: '223605', numeroRegistroProfissional: '00981' },
     executanteId: origem.executanteId, confirmadaPor: origem.confirmadaPor, confirmadaEm: agora, modalidade: 'convenio',
     dataRealizacao: realizacao.dataRealizacao, itens: [{ _id: origem.itemId, codigoTuss, horaInicial: origem.horaInicial, horaFinal: origem.horaFinal }]
   };
@@ -305,29 +480,23 @@ test('execução da agenda entra no XML somente com a comprovação exigida e se
   assert.deepEqual(plano.pendencias, []);
   assert.equal(plano.guias[0].itens[0].origem.execucaoId, origem.execucaoId);
   assert.equal(consultarEvolucao.mock.callCount(), 0);
+  assert.equal(plano.guias[0].itens[0].equipe[0].nome, 'Executante da agenda');
   const [lote] = dividirLotes(plano.guias, dataHoraEmissao(agora), 1);
-  assert.match(lote.xml.toString('latin1'), /<ans:horaInicial>08:40:00<\/ans:horaInicial><ans:horaFinal>09:10:00<\/ans:horaFinal>/);
-  if (pacote) {
-    const pasta = await mkdtemp(join(tmpdir(), 'med1-tiss-xsd-agenda-'));
-    t.after(() => rm(pasta, { recursive: true, force: true }));
-    process.env.TISS_XSD_DIR = join(pasta, 'schema');
-    t.after(() => { delete process.env.TISS_XSD_DIR; });
-    execFileSync('python3', [join(__dirname, '../scripts/preparar-xsd-tiss.py'), pacote, process.env.TISS_XSD_DIR]);
-    await validarXmls('04.03.00', [lote.xml]);
-  }
+  const xml = lote.xml.toString('latin1');
+  assert.match(xml, /<ans:equipeSadt><ans:codProfissional><ans:codigoPrestadorNaOperadora>000099</);
+  assert.doesNotMatch(xml, /<ans:(grauPart|viaAcesso|tecnicaUtilizada|outrasDespesas)>/);
+  assert.match(xml, /<ans:horaInicial>08:40:00<\/ans:horaInicial><ans:horaFinal>09:10:00<\/ans:horaFinal>/);
+  if (disponivel) await validarXmls('04.03.00', [lote.xml], await prepararXsd(t));
   execucao.estorno = { em: agora };
   assert.equal((await conferir()).pendencias[0].code, 'TISS_EXECUCAO_ORIGEM_INATIVA');
 });
 
 test('SP/SADT usa o solicitante externo preservado e separa o contratado executante', {
-  skip: !pacote ? 'Informe TISS_TEST_XSD_ZIP com o pacote ANS de Comunicação 202511.' : false
+  skip: !disponivel ? 'Informe TISS_TEST_XSD_ZIP com o pacote ANS de Comunicação 202511.' : false
 }, async t => {
   const { autorizacao } = preparar(t);
-  const pasta = await mkdtemp(join(tmpdir(), 'med1-tiss-solicitante-'));
-  t.after(() => rm(pasta, { recursive: true, force: true }));
-  process.env.TISS_XSD_DIR = join(pasta, 'schema');
+  process.env.TISS_XSD_DIR = await prepararXsd(t);
   t.after(() => { delete process.env.TISS_XSD_DIR; });
-  execFileSync('python3', [join(__dirname, '../scripts/preparar-xsd-tiss.py'), pacote, process.env.TISS_XSD_DIR]);
   autorizacao.solicitanteExternoId = id(40);
   delete autorizacao.solicitanteId;
   autorizacao.solicitante = { nome: 'Solicitante preservado' };
@@ -353,13 +522,27 @@ test('SP/SADT usa o solicitante externo preservado e separa o contratado executa
   cadastro.dados.cbo = '225125';
   const atualizado = await prepararGuias(contexto, selecao, agora);
   assert.equal(atualizado.guias[0].solicitante.cbo, '225125');
+  assert.equal(atualizado.guias[0].solicitante.origemCbo, 'cadastro_externo');
+  autorizacao.solicitante.cbo = '225125';
+  autorizacao.ajusteSolicitante = { cbo: '225142' };
+  const corrigido = await prepararGuias(contexto, selecao, agora);
+  assert.deepEqual(corrigido.pendencias, []);
+  assert.equal(corrigido.guias[0].solicitante.origemCbo, 'ajuste_autorizacao');
+  const [loteCorrigido] = dividirLotes(corrigido.guias, dataHoraEmissao(agora), 1);
+  assert.match(loteCorrigido.xml.toString('latin1'), /<ans:CBOS>225142<\/ans:CBOS>/);
+  await validarXmls('04.03.00', [loteCorrigido.xml]);
   assert.equal(plano.guias[0].solicitante.cbo, '999999');
+  assert.equal(plano.guias[0].solicitante.origemCbo, 'excecao_justificada');
 });
 
 test('fechamento atômico preserva XML e snapshot, recupera idempotência e rejeita duplicidade', {
-  skip: !pacote ? 'Informe TISS_TEST_XSD_ZIP com o pacote ANS de Comunicação 202511.' : false
+  skip: !disponivel ? 'Informe TISS_TEST_XSD_ZIP com o pacote ANS de Comunicação 202511.' : false
 }, async t => {
-  const { autorizacao, contrato } = preparar(t);
+  const { autorizacao, contrato, clinica } = preparar(t);
+  clinica.tissModeloFaturamento = { tipoAtendimento: '03' };
+  const dadosSemTipo = { ...dados };
+  delete dadosSemTipo.tipoAtendimento;
+  const selecao = [{ autorizacaoId: id(7), dados: dadosSemTipo }];
   const { estado, emissoes } = persistenciaEmissao(t, autorizacao);
   const origem = { evolucaoId: id(35), itemId: id(36), executanteId: id(4), assinadaEm: new Date('2026-10-17T15:00:00Z') };
   autorizacao.eventos[0].origemAssistencial = origem;
@@ -371,16 +554,16 @@ test('fechamento atômico preserva XML e snapshot, recupera idempotência e reje
   executarLeitura(t, Evolution, { _id: origem.evolucaoId });
   let cancelamentoConcorrente = true;
   const protegerOrigem = t.mock.method(Evolution, 'updateOne', async () => ({ matchedCount: cancelamentoConcorrente ? 0 : 1 }));
-  const pasta = await mkdtemp(join(tmpdir(), 'med1-tiss-emissao-'));
-  t.after(() => rm(pasta, { recursive: true, force: true }));
-  process.env.TISS_XSD_DIR = join(pasta, 'schema');
+  process.env.TISS_XSD_DIR = await prepararXsd(t);
   t.after(() => { delete process.env.TISS_XSD_DIR; });
-  execFileSync('python3', [join(__dirname, '../scripts/preparar-xsd-tiss.py'), pacote, process.env.TISS_XSD_DIR]);
 
   const prev = await preverEmissao(contexto, selecao, agora);
   assert.equal(prev.valida, true);
   assert.equal(JSON.stringify(prev).includes('000012345'), false);
   const entrada = { selecao, previewToken: prev.previewToken, requestId: pedido(1) };
+  clinica.tissModeloFaturamento.tipoAtendimento = '23';
+  await assert.rejects(fecharEmissao(contexto, entrada, agora), { code: 'TISS_PREVIA_DESATUALIZADA' });
+  clinica.tissModeloFaturamento.tipoAtendimento = '03';
   contrato.tarifas[0].valorCentavos = 1251;
   await assert.rejects(fecharEmissao(contexto, entrada, agora), { code: 'TISS_PREVIA_DESATUALIZADA' });
   contrato.tarifas[0].valorCentavos = 1250;
@@ -411,6 +594,10 @@ test('fechamento atômico preserva XML e snapshot, recupera idempotência e reje
   assert.equal(emitida.criado, true);
   assert.equal(autorizacao.emissoes.length, 2);
   assert.equal(emissoes.length, 1);
+  clinica.tissModeloFaturamento.tipoAtendimento = '23';
+  const snapshot = abrirArquivo(emissoes[0]).lotes[0].guias[0];
+  assert.equal(snapshot.contexto.tipoAtendimento, '03');
+  assert.deepEqual(snapshot.camposDoModelo.tipoAtendimento, { origem: 'global', valor: '03' });
 
   const listar = t.mock.method(EmissaoTiss, 'find', filtro => ({
     ...consulta(() => emissoes.filter(doc => String(doc.clinicaId) === filtro.clinicaId)),

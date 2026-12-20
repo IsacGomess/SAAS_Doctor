@@ -1,6 +1,6 @@
 const { z } = require('zod');
 const { horariosTrabalhoSchema } = require('./user.horarios.js');
-const { conselhos, ufs } = require('./user.credenciais.js');
+const { conselhos, ufs, cboProfissional } = require('./user.credenciais.js');
 
 const objectIdSchema = z.string()
   .regex(/^[0-9a-fA-F]{24}$/, 'ID de usuário inválido');
@@ -115,7 +115,7 @@ const credenciaisProfissionais = {
     'Selecione a UF do conselho.').optional().nullable(),
   numeroRegistroProfissional: z.string().trim().max(15, 'O registro da guia TISS deve ter até 15 caracteres.')
     .refine(valor => !/[\x00-\x1f\x7f]/.test(valor), 'Número de registro inválido.').optional().nullable(),
-  cboTiss: z.string().trim().regex(/^\d{6}$/, 'Informe um CBO com seis dígitos.').optional().nullable()
+  cboTiss: cboProfissional.optional().nullable()
 };
 
 const updateMeSchema = z.object({

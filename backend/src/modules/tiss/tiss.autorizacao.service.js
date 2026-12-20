@@ -4,8 +4,9 @@ const Patient = require('../patients/patient.model.js');
 const User = require('../users/user.model.js');
 const Appointment = require('../appointments/appointment.model.js');
 const { diaDaAgenda } = require('../appointments/appointment.horarios.js');
-const { SolicitanteExternoTiss, buscarSolicitanteExterno, cboVigente } = require('./tiss.solicitantes.js');
-const { numeroRegistroParaTiss } = require('../users/user.credenciais.js');
+const { SolicitanteExternoTiss, buscarSolicitanteExterno, cboVigente, descricaoCbo } = require('./tiss.solicitantes.js');
+const { numeroRegistroParaTiss, cboProfissional, conselhos, ufs } = require('../users/user.credenciais.js');
+const { camposProfissional } = require('./tiss.equipe.js');
 const { AutorizacaoTiss } = require('./tiss.autorizacao.model.js');
 const { OperadoraTiss, ContratoTissVersao } = require('./tiss.models.js');
 const { consultarCodigosTuss, resolverCoberturaVigente, consultarTarifa, tarifaValida, revisaoNaData } = require('./tiss.config.service.js');
@@ -281,6 +282,7 @@ async function listarFilaFaturamento(clinicaId, { pacienteId, cursor, limite }) 
         return {
           id: sessao.id, codigoTuss: sessao.codigoTuss, dataRealizacao: sessao.dataRealizacao, comprovada: Boolean(sessao.comprovacao),
           executanteId, executanteNome: porProfissional.get(executanteId) ?? null, origem: sessao.origem, pendencias,
+          ...(origem?.execucaoId && origem.agendamentoId && { origemHorario: 'agenda' }),
           horaInicial: origem?.horaInicial ?? null, horaFinal: origem?.horaFinal ?? null
         };
       }).sort((a, b) => b.dataRealizacao.localeCompare(a.dataRealizacao) || a.id.localeCompare(b.id))
@@ -303,19 +305,44 @@ async function consultarAutorizacao(clinicaId, id, { data = hoje() }) {
     const emissao = emissoes.get(sessao.id);
     if (emissao) sessao.emissao = { id: String(emissao.emissaoId), numeroGuia: emissao.numeroGuia };
   }
-  return { ...dados, revisao: doc.revisao, solicitante: await dadosSolicitanteDaAutorizacao(clinicaId, doc),
+  const solicitante = await dadosSolicitanteDaAutorizacao(clinicaId, doc);
+  return { ...dados, revisao: doc.revisao, solicitante: { ...solicitante, cboDescricao: descricaoCbo(solicitante.cbo) },
+    contratadoSolicitante: doc.contratadoSolicitante, solicitacaoOriginal: doc.solicitacaoOriginal,
     motivoCboDesconhecido: doc.motivoCboDesconhecido ?? null };
 }
 
-const camposCredencial = 'name conselhoProfissional registroProf numeroRegistroProfissional conselhoUf cboTiss';
+const preenchidos = dados => Object.fromEntries(Object.entries(dados ?? {}).filter(([, valor]) => valor?.trim()));
 
 async function dadosSolicitanteDaAutorizacao(clinicaId, doc, ler) {
   const um = ler ?? ((modelo, filtro, campos) => modelo.findOne(filtro).select(campos).read('primary').lean());
   const fonte = doc.solicitanteExternoId
     ? (await um(SolicitanteExternoTiss, { _id: doc.solicitanteExternoId, clinicaId }, 'dados'))?.dados
-    : doc.solicitanteId && credenciaisDoMembro(await um(User, { _id: doc.solicitanteId, clinicaId }, camposCredencial));
-  const preenchidos = dados => Object.fromEntries(Object.entries(dados ?? {}).filter(([, valor]) => Boolean(valor)));
-  return { ...preenchidos(fonte), ...preenchidos(doc.solicitante), ...preenchidos(doc.ajusteSolicitante) };
+    : doc.solicitanteId && credenciaisDoMembro(await um(User, { _id: doc.solicitanteId, clinicaId }, camposProfissional));
+  const cadastro = preenchidos(fonte);
+  const original = preenchidos(doc.solicitante);
+  const ajuste = preenchidos(doc.ajusteSolicitante);
+  if (!doc.solicitanteExternoId) {
+    const codigo = cboProfissional.safeParse(original.cbo).data;
+    const data = doc.solicitacaoOriginal?.dataSolicitacao || doc.dataAutorizacao;
+    if (codigo && (!data || cboVigente(codigo, data))) original.cbo = codigo;
+    else delete original.cbo;
+    if (original.conselho) original.conselho = original.conselho.trim().toUpperCase();
+    if (original.uf) original.uf = original.uf.trim().toUpperCase();
+    if (!Object.hasOwn(conselhos, original.conselho)) delete original.conselho;
+    if (!Object.hasOwn(ufs, original.uf)) delete original.uf;
+    if (!numeroRegistroParaTiss({ registroProf: original.registro })) delete original.registro;
+  }
+  const origemCbo = ajuste.cbo ? 'ajuste_autorizacao' : original.cbo ? 'snapshot_autorizacao' :
+    cadastro.cbo ? (doc.solicitanteExternoId ? 'cadastro_externo' : 'cadastro_interno') : null;
+  return { ...cadastro, ...original, ...ajuste, origemCbo };
+}
+
+function validarExcecaoCbo({ solicitanteExternoId, motivoCboDesconhecido, tentativaObterCboConfirmada }, cbo) {
+  if (!motivoCboDesconhecido) return;
+  if (!solicitanteExternoId || cbo || !tentativaObterCboConfirmada) {
+    throw new ErroTiss(422, 'TISS_CBO_EXCECAO_INCOMPATIVEL',
+      'A exceção exige um solicitante externo sem CBO informado, com tentativa de obtenção confirmada e justificativa.');
+  }
 }
 
 async function revisarAutorizacao(contexto, id, entrada) {
@@ -323,11 +350,12 @@ async function revisarAutorizacao(contexto, id, entrada) {
   const escopo = { clinicaId, _id: id };
   await verificarIndicesUnicos(AutorizacaoTiss);
   await gravarComGuarda(clinicaId, async sessao => {
-    const doc = exigirAutorizacao(await registroPor(escopo, camposInternos + ' +revisoesCadastro', sessao));
+    const doc = exigirAutorizacao(await registroPor(escopo, camposInternos + ' +revisoesCadastro +senhaCifrada', sessao));
     if (doc.dispensada) throw new ErroTiss(422, 'TISS_DISPENSA_IMUTAVEL', 'Esta sessão tem dispensa contratual.');
     const anterior = doc.revisoesCadastro?.find(item => item.auditoria.chave === ato.chave);
     if (anterior) return conferirRepeticao(anterior.auditoria, ato);
     if (doc.revisao !== entrada.expectedRevision) throw novaRevisaoNecessaria();
+    validarValidadeSenha(entrada, doc.senhaCifrada, doc.dataAutorizacao);
     const { procedimentos, vigencia } = entrada;
     const estado = estadoDasSessoes(doc);
     if (procedimentos.length !== estado.procedimentos.size || procedimentos.some(item => {
@@ -347,12 +375,10 @@ async function revisarAutorizacao(contexto, id, entrada) {
       }
       await exigirCodigos(contrato.catalogoTussVersao, vigencia.inicio, procedimentos.map(item => item.codigoTuss));
     }
-    const ajusteSolicitante = { ...doc.ajusteSolicitante, ...entrada.ajusteSolicitante };
+    const ajusteSolicitante = { ...doc.ajusteSolicitante, ...preenchidos(entrada.ajusteSolicitante) };
     const cadastro = await dadosSolicitanteDaAutorizacao(clinicaId, { ...doc, ajusteSolicitante });
     const motivoCboDesconhecido = entrada.motivoCboDesconhecido;
-    if (motivoCboDesconhecido && (!doc.solicitanteExternoId || cadastro.cbo)) {
-      throw new ErroTiss(422, 'TISS_CBO_EXCECAO_INCOMPATIVEL', 'A exceção se aplica ao solicitante externo cujo CBO não pôde ser obtido.');
-    }
+    validarExcecaoCbo({ ...entrada, solicitanteExternoId: doc.solicitanteExternoId }, cadastro.cbo);
     if (entrada.ajusteSolicitante?.cbo && !cboVigente(cadastro.cbo, doc.dataAutorizacao)) {
       throw new ErroTiss(422, 'TISS_CBO_INCOMPATIVEL', 'Selecione um CBO vigente para o solicitante.');
     }
@@ -360,10 +386,13 @@ async function revisarAutorizacao(contexto, id, entrada) {
       throw new ErroTiss(422, 'TISS_CREDENCIAL_NECESSARIA', 'Informe o nome do conselho do solicitante externo.');
     }
     const atualizado = await AutorizacaoTiss.updateOne({ ...escopo, revisao: doc.revisao }, {
-      $set: { vigencia, procedimentos, ajusteSolicitante, motivoCboDesconhecido },
+      $set: { vigencia, procedimentos, ajusteSolicitante, motivoCboDesconhecido,
+        ...(entrada.contratadoSolicitante && { contratadoSolicitante: entrada.contratadoSolicitante }),
+        ...(entrada.solicitacaoOriginal && { solicitacaoOriginal: { ...doc.solicitacaoOriginal, ...entrada.solicitacaoOriginal } }) },
       $inc: { revisao: 1 },
       $push: { revisoesCadastro: { auditoria: ato, vigencia: doc.vigencia, procedimentos: doc.procedimentos,
-        ajusteSolicitante: doc.ajusteSolicitante, motivoCboDesconhecido: doc.motivoCboDesconhecido } }
+        ajusteSolicitante: doc.ajusteSolicitante, motivoCboDesconhecido: doc.motivoCboDesconhecido,
+        contratadoSolicitante: doc.contratadoSolicitante, solicitacaoOriginal: doc.solicitacaoOriginal } }
     }, { runValidators: true, session: sessao });
     if (atualizado.modifiedCount !== 1) throw novaRevisaoNecessaria();
   });
@@ -393,7 +422,7 @@ async function exigirCodigos(versao, inicio, codigos) {
 
 async function exigirSolicitante(clinicaId, solicitanteId) {
   const solicitante = await User.findOne({ _id: solicitanteId, clinicaId, isActive: true, role: { $in: papeisProfissionais } })
-    .select('name conselhoProfissional conselhoUf registroProf numeroRegistroProfissional cboTiss').read('primary').lean();
+    .select(camposProfissional).read('primary').lean();
   if (!solicitante) throw new ErroTiss(404, 'TISS_SOLICITANTE_NAO_ENCONTRADO', 'Profissional solicitante indisponível.');
   return solicitante;
 }
@@ -401,12 +430,21 @@ async function exigirSolicitante(clinicaId, solicitanteId) {
 function credenciaisDoMembro(membro) {
   if (!membro) return {};
   return Object.fromEntries(Object.entries({
-    nome: membro.name, conselho: membro.conselhoProfissional, registro: numeroRegistroParaTiss(membro),
-    uf: membro.conselhoUf, cbo: membro.cboTiss
+    nome: membro.name, conselho: membro.conselhoProfissional?.trim().toUpperCase(), registro: numeroRegistroParaTiss(membro),
+    uf: membro.conselhoUf?.trim().toUpperCase(), cbo: cboProfissional.safeParse(membro.cboTiss).data
   }).filter(([, valor]) => valor));
 }
 
+function validarValidadeSenha(entrada, senha, dataAutorizacao) {
+  const validade = entrada.solicitacaoOriginal?.validadeSenha;
+  if (validade && (!senha || validade < dataAutorizacao)) {
+    throw new ErroTiss(422, 'TISS_VALIDADE_SENHA_INVALIDA',
+      'Informe a validade somente para uma senha registrada e a partir da data da autorização.');
+  }
+}
+
 async function criarAutorizacao(contexto, entrada) {
+  validarValidadeSenha(entrada, entrada.senha, entrada.dataAutorizacao);
   await verificarIndicesUnicos(AutorizacaoTiss);
   const chaves = entrada.senha ? chavesDaSenha() : null;
   const { ato, clinicaId } = pedido(contexto, 'autorizacao', null, entrada, chaves?.idempotencia);
@@ -418,7 +456,7 @@ async function criarAutorizacao(contexto, entrada) {
   const anterior = await buscarRepeticao();
   if (anterior) return repeticao(anterior);
 
-  const { requestId, senha, ...dados } = entrada;
+  const { requestId, senha, cboSolicitante, tentativaObterCboConfirmada, ...dados } = entrada;
   if (dados.dataAutorizacao > hoje()) {
     throw new ErroTiss(422, 'TISS_DATA_FUTURA', 'A autorização informada ainda não ocorreu.');
   }
@@ -432,9 +470,10 @@ async function criarAutorizacao(contexto, entrada) {
     throw new ErroTiss(422, 'TISS_AUTORIZACAO_CONTRATO_DIVERGENTE', 'O contrato deve corresponder à cobertura selecionada.');
   }
   const solicitante = dados.solicitanteExternoId ? pessoa.dados : credenciaisDoMembro(pessoa);
-  if (solicitante.cbo && dados.motivoCboDesconhecido) {
-    throw new ErroTiss(422, 'TISS_CBO_EXCECAO_INCOMPATIVEL', 'Já existe um CBO informado para o solicitante.');
+  if (cboSolicitante && !cboVigente(cboSolicitante, dados.dataAutorizacao)) {
+    throw new ErroTiss(422, 'TISS_CBO_INCOMPATIVEL', 'Selecione um CBO vigente na data da autorização.');
   }
+  validarExcecaoCbo({ ...dados, tentativaObterCboConfirmada }, cboSolicitante ?? solicitante.cbo);
   const { operadoraId, codigoPrestador, catalogoTussVersao } = contrato;
   const tarifas = new Set((contrato.tarifas ?? []).filter(tarifa => tarifaValida(tarifa, contrato.regras)).map(tarifa => tarifa.codigoTuss));
   if (dados.procedimentos.some(item => !tarifas.has(item.codigoTuss))) {
@@ -445,7 +484,8 @@ async function criarAutorizacao(contexto, entrada) {
   try {
     const senhaCifrada = chaves ? cifrarSenha(senha, chaves.cifra, { clinicaId, pacienteId, numeroGuia: dados.numeroGuia }) : undefined;
     const doc = await AutorizacaoTiss.create({
-      ...dados, solicitante, clinicaId, operadoraId, codigoPrestador, catalogoTussVersao, senhaCifrada,
+      ...dados, solicitante, ...(cboSolicitante && { ajusteSolicitante: { cbo: cboSolicitante } }),
+      clinicaId, operadoraId, codigoPrestador, catalogoTussVersao, senhaCifrada,
       coberturaVersao: cobertura.versao, contratoVersao: contrato.versao, auditoria: ato, chavesUnicas: [ato.chave]
     });
     return { criado: true, dados: dadosAutorizacao(doc) };

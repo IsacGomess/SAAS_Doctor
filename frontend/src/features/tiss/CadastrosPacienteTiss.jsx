@@ -4,12 +4,14 @@ import { capacidadesTiss, consultarAutorizacoes, consultarCarteira, consultarCob
   consultarContratosElegiveis, consultarPlanejamento, consultarVinculos, criarCadastro,
   listarTodas, profissionaisDaAgenda, salvarCobertura } from './tissApi';
 import { diaTiss, useGravacaoTiss, versoesAtuais } from './operacaoTiss';
-import { codigoErro, dataBR, erroTiss } from './selecaoTiss';
+import { codigoErro, dataBR, erroTiss, lerDadosDaSolicitacao } from './selecaoTiss';
 import { useConsultaTiss } from './useConsultaTiss';
 import { useErrosFormulario } from './useErrosFormulario';
 import { ErroAcao, ErroCampo } from './ErrosFormulario';
 import { SolicitanteExternoTiss } from './SolicitanteExternoTiss';
 import { RevisarAutorizacaoTiss } from './RevisarAutorizacaoTiss';
+import { CboDoSolicitante } from './BuscaCboTiss';
+import { DadosSolicitacaoTiss } from './DadosSolicitacaoTiss';
 import './FaturamentoTiss.css';
 
 function CarteiraBeneficiario({ pacienteId, cobertura }) {
@@ -121,22 +123,21 @@ function AutorizacaoForm({ pacienteId, salvar, cancelar }) {
   const [inicio, setInicio] = useState(diaTiss);
   const [codigo, setCodigo] = useState('');
   const [tipoSolicitante, setTipoSolicitante] = useState('interno');
+  const [internoId, setInternoId] = useState('');
+  const [dataAutorizacao, setDataAutorizacao] = useState(diaTiss);
   const [externo, setExterno] = useState(null);
-  const [contratadoProprio, setContratadoProprio] = useState(false);
-  const [codigoNaoInformado, setCodigoNaoInformado] = useState(false);
   const [quantidadeLinhas, setQuantidadeLinhas] = useState(1);
   const carregar = useCallback(signal => consultarPlanejamento(pacienteId, inicio, signal), [pacienteId, inicio]);
   const plano = useConsultaTiss(carregar, Boolean(inicio));
   const equipe = useConsultaTiss(profissionaisDaAgenda, tipoSolicitante === 'interno');
   const cobertura = plano.dados?.coberturas.find(item => item.codigo === codigo);
   const equipeSolicitante = equipe.dados?.filter(item => item.role !== 'administrador') ?? [];
+  const interno = equipeSolicitante.find(item => item._id === internoId);
+  const externoSelecionado = tipoSolicitante === 'externo' ? externo : null;
+  const identificadorSolicitante = tipoSolicitante === 'interno' ? internoId : externoSelecionado?.id;
   const { gravar, ocupado, erro } = useGravacaoTiss();
   const validacao = useErrosFormulario();
   function selecionarExterno(profissional) {
-    if (profissional?.id !== externo?.id) {
-      setContratadoProprio(false);
-      setCodigoNaoInformado(false);
-    }
     setExterno(profissional);
     validacao.limparCampo('solicitante');
   }
@@ -155,17 +156,20 @@ function AutorizacaoForm({ pacienteId, salvar, cancelar }) {
     }
     validacao.limpar();
     const senha = String(campos.get('senha')).trim();
+    const cboSolicitante = campos.get('cboSolicitante');
+    const motivo = campos.get('motivoCbo');
+    if (motivo !== null && !motivo.trim()) {
+      validacao.definirCampos({ motivoCbo: 'Descreva a tentativa de obter o CBO.' });
+      return;
+    }
     const entrada = {
       pacienteId, codigoCobertura: cobertura.codigo, codigoContrato: cobertura.codigoContrato,
+      ...(cboSolicitante && { cboSolicitante }),
       ...(tipoSolicitante === 'interno' ? { solicitanteId: campos.get('solicitante') } : {
         solicitanteExternoId: externo.id,
-        ...(campos.get('motivoCbo')?.trim() && { motivoCboDesconhecido: campos.get('motivoCbo').trim() }),
-        contratadoSolicitante: contratadoProprio ? { proprio: true } : {
-          ...(campos.get('codigoContratado')?.trim() && { codigo: campos.get('codigoContratado').trim() }),
-          ...(codigoNaoInformado && { codigoNaoInformado: true }),
-          ...(campos.get('nomeContratado')?.trim() && { nome: campos.get('nomeContratado').trim() })
-        }
+        ...(motivo && { motivoCboDesconhecido: motivo.trim(), tentativaObterCboConfirmada: campos.has('tentativaObterCboConfirmada') })
       }),
+      ...lerDadosDaSolicitacao(campos),
       numeroGuia: campos.get('guia'), dataAutorizacao: campos.get('data'),
       vigencia: { inicio, fim: campos.get('fim') || null },
       ...(senha && { senha }),
@@ -176,7 +180,8 @@ function AutorizacaoForm({ pacienteId, salvar, cancelar }) {
       try { return await criarCadastro('/autorizacoes', dados); }
       catch (falha) {
         const campo = { TISS_GUIA_DUPLICADA: 'guia', TISS_DATA_FUTURA: 'data',
-          TISS_SOLICITANTE_NAO_ENCONTRADO: 'solicitante', TISS_CBO_EXCECAO_INCOMPATIVEL: 'motivoCbo', TISS_AUTORIZACAO_PROCEDIMENTO_INVALIDO: 'procedimento-0' }[codigoErro(falha)];
+          TISS_SOLICITANTE_NAO_ENCONTRADO: 'solicitante', TISS_CBO_INCOMPATIVEL: 'cbo',
+          TISS_CBO_EXCECAO_INCOMPATIVEL: 'motivoCbo', TISS_AUTORIZACAO_PROCEDIMENTO_INVALIDO: 'procedimento-0' }[codigoErro(falha)];
         if (campo) validacao.definirCampos({ [campo]: erroTiss(falha, 'Confira este campo.') });
         throw falha;
       }
@@ -199,30 +204,28 @@ function AutorizacaoForm({ pacienteId, salvar, cancelar }) {
         onChange={evento => { setTipoSolicitante(evento.target.value); validacao.limparCampo('solicitante'); }}>
         <option value="interno">Interno da clínica</option><option value="externo">Externo</option>
       </select></label>
-      {tipoSolicitante === 'interno' ? <label className="tiss-campo">Profissional solicitante<select name="solicitante" required {...validacao.campo('solicitante')}>
+      {tipoSolicitante === 'interno' ? <label className="tiss-campo">Profissional solicitante<select name="solicitante" required
+        value={internoId} {...validacao.campo('solicitante')} onChange={evento => {
+          setInternoId(evento.target.value);
+          validacao.limparCampo('solicitante');
+        }}>
         <option value="">{equipe.carregando ? 'Carregando…' : 'Selecione'}</option>
         {equipeSolicitante.map(item => <option key={item._id} value={item._id}>{item.name}</option>)}
-      </select><ErroCampo validacao={validacao} campo="solicitante" /></label> : <>
-        <SolicitanteExternoTiss data={inicio} selecionado={externo} selecionar={selecionarExterno} validacao={validacao} />
-        {externo && <div className="tiss-grade-form tiss-campo-largo" key={externo.id}>
-          <label className="tiss-check-linha"><input type="checkbox" checked={contratadoProprio}
-            onChange={evento => setContratadoProprio(evento.target.checked)} /> Contratado solicitante é o mesmo prestador do contrato</label>
-          {!contratadoProprio && <>
-            <label className="tiss-campo">Nome do contratado solicitante<input name="nomeContratado" maxLength={70} /></label>
-            {!codigoNaoInformado && <label className="tiss-campo">Código do contratado solicitante na operadora
-              <input name="codigoContratado" maxLength={14} /></label>}
-            <label className="tiss-check-linha"><input type="checkbox" checked={codigoNaoInformado}
-              onChange={evento => setCodigoNaoInformado(evento.target.checked)} /> Código do contratado não informado pelo solicitante</label>
-          </>}
-          {!externo.cbo && <label className="tiss-campo">Justificativa se não foi possível obter o CBO do solicitante
-            <input name="motivoCbo" maxLength={240} {...validacao.campo('motivoCbo')} />
-            <ErroCampo validacao={validacao} campo="motivoCbo" /></label>}
-        </div>}
-      </>}
+      </select><ErroCampo validacao={validacao} campo="solicitante" /></label> :
+        <SolicitanteExternoTiss data={inicio} selecionado={externo} selecionar={selecionarExterno} validacao={validacao} />}
+      {identificadorSolicitante && <DadosSolicitacaoTiss key={'solicitacao:' + tipoSolicitante + identificadorSolicitante}
+        externo={Boolean(externoSelecionado)} />}
+      {identificadorSolicitante && <CboDoSolicitante key={tipoSolicitante + ':' + identificadorSolicitante} data={dataAutorizacao}
+        cbo={externoSelecionado ? externoSelecionado.cbo : interno?.cboTiss} descricao={externoSelecionado?.cboDescricao}
+        origem={externoSelecionado ? 'cadastro_externo' : 'cadastro_interno'} externo={Boolean(externoSelecionado)}
+        ocupado={ocupado} validacao={validacao} />}
       <label className="tiss-campo">Número da guia da operadora<input name="guia" maxLength={20} required {...validacao.campo('guia')} />
         <ErroCampo validacao={validacao} campo="guia" /></label>
-      <label className="tiss-campo">Data da autorização<input name="data" type="date" required max={diaTiss()} defaultValue={diaTiss()}
-        {...validacao.campo('data')} /><ErroCampo validacao={validacao} campo="data" /></label>
+      <label className="tiss-campo">Data da autorização<input name="data" type="date" required max={diaTiss()} value={dataAutorizacao}
+        {...validacao.campo('data')} onChange={evento => {
+          setDataAutorizacao(evento.target.value);
+          validacao.limparCampo('data');
+        }} /><ErroCampo validacao={validacao} campo="data" /></label>
       <label className="tiss-campo">Senha da autorização (quando informada)<input name="senha" maxLength={20} type="password" autoComplete="off" /></label>
     </fieldset>
     {cobertura && <fieldset key={cobertura.codigo} className="tiss-regras" disabled={ocupado}>

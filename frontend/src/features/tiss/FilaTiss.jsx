@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { consultarFila, fecharLotes, preverLotes } from './tissApi';
-import { competenciaBR, criarSelecao, dataBR, erroTiss, filtrarFila, filtrosVazios,
+import { competenciaBR, criarSelecao, dataBR, erroTiss, filtrarFila, filtrosVazios, revalidarCredenciais, LIMITE_SESSOES,
   pendenciasDaSessao, removerSessoes, selecionarSessoes, valorBR } from './selecaoTiss';
 import { Aviso, Drawer, Estado, Icone } from './PainelTiss';
-import { DadosEmComum, EditarGuia, Pendencias } from './ConferenciaTiss';
+import { EditarGuia, OrigensDosModelos, Pendencias } from './ConferenciaTiss';
 import { LotesArquivados } from './LotesTiss';
 import { useConsultaTiss } from './useConsultaTiss';
 import { ExecucoesPendentesTiss } from './ExecucoesPendentesTiss';
+import { CredenciamentosConvenioTiss } from './CredenciamentosContratoTiss';
 import { ErroAcao } from './ErrosFormulario';
 
 const primeiraPagina = signal => consultarFila(undefined, signal);
@@ -50,6 +51,10 @@ function ResumoPrevia({ previa, guias, abrirGuia }) {
   const { guias: previstas, lotes, pendencias, valida } = previa;
   const total = lotes.reduce((valor, lote) => valor + lote.valorCentavos, 0);
   const sessoes = previstas.reduce((quantidade, guia) => quantidade + guia.sessoesIds.length, 0);
+  const porGuia = new Map(guias.map(item => [item.id, item.codigoContrato]));
+  const compartilhadas = [...new Map(pendencias.filter(item => item.profissionalId).map(item => [
+    JSON.stringify([item.code, item.campo, item.profissionalId, item.codigoTuss, porGuia.get(item.autorizacaoId)]), item
+  ])).values()];
   return <>
     {valida && <div className="tiss-resumo-valores">
       <span><strong>{previstas.length}</strong> guias</span><span><strong>{sessoes}</strong> sessões</span>
@@ -64,11 +69,19 @@ function ResumoPrevia({ previa, guias, abrirGuia }) {
       </li>)}
     </ul></>}
     {pendencias.some(item => !item.autorizacaoId) && <Aviso tom="erro"><Pendencias itens={pendencias.filter(item => !item.autorizacaoId)} /></Aviso>}
+    {compartilhadas.length > 0 && <Aviso tom="erro">
+      <strong>Pendências de credenciais e credenciamento</strong>
+      {compartilhadas.map(item => <div key={[item.autorizacaoId, item.code, item.profissionalId, item.codigoTuss].join(':')}>
+        <Pendencias itens={[item]} />
+        <button type="button" className="tiss-link" onClick={() => abrirGuia(item.autorizacaoId)}>Abrir guia afetada</button>
+      </div>)}
+    </Aviso>}
     <h3>{valida ? 'Guias conferidas' : 'Conferência por autorização'}</h3>
     <ul className="tiss-lista-previa">
       {guias.map(guia => {
         const problemas = pendencias.filter(item => item.autorizacaoId === guia.id);
         const prontas = previstas.filter(item => item.autorizacaoId === guia.id);
+        const modelos = previa.modelosAplicados?.filter(item => item.autorizacaoId === guia.id);
         if (valida) return <li key={guia.id}><details className="tiss-previa-guia">
           <summary>
             <span><strong>{guia.pacienteNome ?? 'Paciente indisponível'}</strong>
@@ -78,9 +91,11 @@ function ResumoPrevia({ previa, guias, abrirGuia }) {
           </summary>
           {prontas.map((prevista, indice) => <div className="tiss-previa-sessoes" key={indice}>
             <strong>{prevista.competencia ? competenciaBR(prevista.competencia) : 'Sessões agrupadas'} · {valorBR(prevista.valorCentavos)}</strong>
+            <OrigensDosModelos modelos={modelos?.filter(item => prevista.sessoesIds.includes(item.sessaoId))} />
             <ul>{guia.sessoes.filter(sessao => prevista.sessoesIds.includes(sessao.id)).map(sessao =>
               <li key={sessao.id}>{dataBR(sessao.dataRealizacao)} · TUSS {sessao.codigoTuss}</li>)}</ul>
           </div>)}
+          <button type="button" className="tiss-link" onClick={() => abrirGuia(guia.id)}>Editar dados da guia</button>
         </details></li>;
         return <li key={guia.id}>
           <div className="tiss-linha-previa">
@@ -88,15 +103,24 @@ function ResumoPrevia({ previa, guias, abrirGuia }) {
               <small>{guia.dispensada ? 'Dispensa contratual' : `Autorização ${guia.numeroGuia}`}</small></div>
             <button className="tiss-link" onClick={() => abrirGuia(guia.id)}>{problemas.length ? 'Corrigir' : 'Conferir'}</button>
           </div>
-          <Pendencias itens={problemas} sessoes={guia.sessoes} />
+          <OrigensDosModelos modelos={modelos} />
+          <Pendencias itens={problemas.filter(item => !item.profissionalId)} sessoes={guia.sessoes} />
         </li>;
       })}
     </ul>
   </>;
 }
 
-export function FilaTiss({ podeBaixar, podeComprovar, abrirLotes, abrirContrato }) {
+export function FilaTiss({ ativa, versaoConfiguracao, podeBaixar, podeComprovar, abrirLotes, abrirContrato }) {
   const fila = useConsultaTiss(primeiraPagina);
+  const ultimaConsultaConfiguracao = useRef(versaoConfiguracao);
+  const { recarregar } = fila;
+  useEffect(() => {
+    if (!ativa || ultimaConsultaConfiguracao.current === versaoConfiguracao) return;
+    ultimaConsultaConfiguracao.current = versaoConfiguracao;
+    recarregar();
+  }, [ativa, recarregar, versaoConfiguracao]);
+  const [configuracaoObservada, setConfiguracaoObservada] = useState(versaoConfiguracao);
   const [atualizacao, setAtualizacao] = useState(0);
   const [paginacao, setPaginacao] = useState(null);
   const [filtros, setFiltros] = useState(filtrosVazios);
@@ -106,6 +130,8 @@ export function FilaTiss({ podeBaixar, podeComprovar, abrirLotes, abrirContrato 
   const [conferidas, setConferidas] = useState(new Map());
   const [drawer, setDrawer] = useState(null);
   const [previa, setPrevia] = useState(null);
+  const excesso = previa?.pendencias.find(item => item.code === 'TISS_GUIA_EXCEDE_LIMITE_ARQUIVO');
+  const [conferencia, setConferencia] = useState(null);
   const [resultado, setResultado] = useState(null);
   const [operacao, setOperacao] = useState('');
   const [noticia, setNoticia] = useState(null);
@@ -113,6 +139,14 @@ export function FilaTiss({ podeBaixar, podeComprovar, abrirLotes, abrirContrato 
   const [carregandoMais, setCarregandoMais] = useState(false);
   const [falhaMais, setFalhaMais] = useState('');
   const [comando, setComando] = useState(null);
+  if (configuracaoObservada !== versaoConfiguracao) {
+    setConfiguracaoObservada(versaoConfiguracao);
+    setConferidas(new Map());
+    setPrevia(null);
+    setConferencia(null);
+    setComando(null);
+    setDrawer(null);
+  }
   const extras = paginacao?.versao === fila.versao ? paginacao : null;
   const cursor = extras ? extras.cursor : fila.dados?.proximoCursor;
   const itens = [...(fila.dados?.itens ?? []), ...(extras?.itens ?? [])].map(guia => ({
@@ -132,9 +166,12 @@ export function FilaTiss({ podeBaixar, podeComprovar, abrirLotes, abrirContrato 
   const bloqueadas = visiveis.filter(guia => guia.sessoes.some(sessao => !aceitas(guia, sessao))).length;
   const guiaAberta = drawer?.tipo === 'guia' ? itens.find(guia => guia.id === drawer.id) : null;
   const ocupada = Boolean(operacao);
+  const conferenciaDaGuia = guiaAberta && conferencia?.id === guiaAberta.id ? conferencia : null;
+  const dadosDaConferencia = conferenciaDaGuia ? conferenciaDaGuia.dados : previa;
 
   function invalidarPrevia() {
     setPrevia(null);
+    setConferencia(null);
     setFalha('');
     setComando(null);
   }
@@ -142,12 +179,15 @@ export function FilaTiss({ podeBaixar, podeComprovar, abrirLotes, abrirContrato 
   function alterarSelecao(grupos, adicionar, filtro = aceitas) {
     invalidarPrevia();
     if (!adicionar) {
-      setSelecao(grupos.reduce(removerSessoes, selecao));
+      const nova = grupos.reduce(removerSessoes, selecao);
+      setSelecao(nova);
+      if (guiaAberta) consultarSelecao(guiaAberta, nova);
       setNoticia(null);
       return;
     }
     const proxima = selecionarSessoes(selecao, grupos, filtro);
     setSelecao(proxima.selecao);
+    if (guiaAberta) consultarSelecao(guiaAberta, proxima.selecao);
     setNoticia(proxima.limite ? { tom: 'info', texto: 'Limite de 50 autorizações ou 300 sessões por revisão.' } : null);
   }
 
@@ -205,6 +245,39 @@ export function FilaTiss({ podeBaixar, podeComprovar, abrirLotes, abrirContrato 
       }
     } catch (falha) {
       setFalha(erroTiss(falha, 'Não foi possível validar a seleção. Tente novamente.'));
+    } finally {
+      setOperacao('');
+    }
+  }
+
+  async function abrirGuia(id, daPrevia = false) {
+    if (ocupada) return;
+    setConferencia(daPrevia ? { id, dados: previa } : null);
+    setDrawer({ tipo: 'guia', id });
+    if (daPrevia) return;
+    const guia = itens.find(guia => guia.id === id);
+    await consultarSelecao(guia, selecao);
+  }
+
+  function consultarSelecao(guia, atual) {
+    const ids = atual.get(guia.id) ?? new Set(guia.sessoes.slice(0, LIMITE_SESSOES).map(item => item.id));
+    return consultarGuia(guia.id, new Map([[guia.id, ids]]), complementos);
+  }
+
+  async function consultarGuia(id, revisar, valores) {
+    setOperacao('revalidando');
+    try {
+      const dados = await preverLotes(criarSelecao(revisar, valores));
+      setConferencia({ id, dados });
+      setConferidas(atual => {
+        const mapa = new Map(atual);
+        for (const chave of revisar.keys()) mapa.set(chave, dados.pendencias.filter(item => item.autorizacaoId === chave));
+        return mapa;
+      });
+      return true;
+    } catch (falha) {
+      setConferencia({ id, erro: erroTiss(falha, 'Não foi possível consultar os dados da guia. Reabra ou revise o lote.') });
+      return false;
     } finally {
       setOperacao('');
     }
@@ -307,7 +380,7 @@ export function FilaTiss({ podeBaixar, podeComprovar, abrirLotes, abrirContrato 
               <Icone nome={impedida ? 'exclamation-circle' : 'clock'} /> {impedida ? 'Com pendência' : 'A conferir'}
             </span></div>
             <div role="cell" className="tiss-celula-acao"><button className="tiss-link" aria-label={guia.dispensada ? `Conferir sessão dispensada de ${guia.pacienteNome}` : `Conferir autorização ${guia.numeroGuia}`}
-              onClick={() => setDrawer({ tipo: 'guia', id: guia.id })}>Conferir <Icone nome="chevron-right" /></button></div>
+              onClick={() => abrirGuia(guia.id)}>Conferir <Icone nome="chevron-right" /></button></div>
           </div>;
         })}
       </div>}
@@ -325,33 +398,44 @@ export function FilaTiss({ podeBaixar, podeComprovar, abrirLotes, abrirContrato 
         <small>{idsVisiveis < totalSessoes ? `${totalSessoes - idsVisiveis} fora dos filtros atuais` : 'Seleção para revisão'}</small></div>
       <div className="tiss-selecao-acoes">
         <button className="tiss-link" onClick={() => alterarSelecao(itens, false)}>Limpar</button>
-        <button className="tiss-acao" onClick={() => setDrawer({ tipo: 'comum' })}>Dados em comum</button>
         {botaoRevisar}
       </div>
     </div>}
 
     {guiaAberta && <EditarGuia key={guiaAberta.id} guia={guiaAberta} complemento={complementos[guiaAberta.id]}
+      modelos={dadosDaConferencia?.modelosAplicados?.filter(item => item.autorizacaoId === guiaAberta.id)}
+      origem={dadosDaConferencia?.dadosDasAutorizacoes?.find(item => item.autorizacaoId === guiaAberta.id)?.campos}
+      credenciais={dadosDaConferencia?.credenciaisDasSessoes?.filter(item => item.autorizacaoId === guiaAberta.id)}
+      carregando={operacao === 'revalidando'}
+      falhaConsulta={conferenciaDaGuia?.erro}
       problemas={conferidas.get(guiaAberta.id) ?? []} selecionadas={selecao.get(guiaAberta.id)}
       profissionais={profissionais} podeComprovar={podeComprovar} pendencias={sessao => pendencias(guiaAberta, sessao)}
       alternar={(sessao, marcada) => alterarSelecao([{ id: guiaAberta.id, sessoes: [sessao] }], !marcada, () => !sessao.pendencias.length)}
+      editarVinculo={abrirContrato && ((convenioId, aoAlterar) =>
+        <CredenciamentosConvenioTiss key={convenioId} convenioId={convenioId} aoAlterar={aoAlterar} />)}
+      aoCorrigirCredencial={async (profissionalId, complemento) => {
+        const id = guiaAberta.id;
+        const { revisar, ids } = revalidarCredenciais(itens, guiaAberta, selecao, conferidas, profissionalId);
+        limparPendencias(ids);
+        if (!complemento) return { tom: 'info', texto: 'Credenciais salvas. Revise os complementos para atualizar a conferência.' };
+        const valores = { ...complementos, [id]: complemento };
+        setComplementos(valores);
+        const ok = await consultarGuia(id, revisar, valores);
+        return ok ? { tom: 'sucesso', texto: 'Credenciais salvas. Conferência atualizada.' }
+          : { tom: 'erro', texto: 'Credenciais salvas. Reabra a conferência para revalidar as pendências.' };
+      }}
       aoRevisarAutorizacao={async (_resultado, complemento) => {
         invalidarPrevia();
         const id = guiaAberta.id;
-        const ids = selecao.get(id) ?? new Set(guiaAberta.sessoes.map(sessao => sessao.id));
-        setOperacao('revalidando');
-        try {
-          const dados = await preverLotes(criarSelecao(new Map([[id, ids]]), { [id]: complemento }));
-          setConferidas(atual => new Map(atual).set(id, dados.pendencias));
-          return { tom: 'sucesso', texto: 'Autorização revisada e pendências revalidadas.' };
-        } catch (falha) {
-          return { tom: 'erro', texto: erroTiss(falha, 'Autorização salva. Revise o lote novamente para atualizar as pendências.') };
-        } finally {
-          setOperacao('');
-        }
+        const ids = selecao.get(id) ?? new Set(guiaAberta.sessoes.slice(0, LIMITE_SESSOES).map(sessao => sessao.id));
+        const revalidada = await consultarGuia(id, new Map([[id, ids]]), { [id]: complemento });
+        return revalidada ? { tom: 'sucesso', texto: 'Autorização revisada e pendências revalidadas.' }
+          : { tom: 'erro', texto: 'Autorização salva. Revise o lote novamente para atualizar as pendências.' };
       }}
       confirmarComprovante={id => {
         setComprovadas(atual => new Set([...atual, id]));
         limparPendencias([guiaAberta.id]);
+        consultarSelecao(guiaAberta, selecao);
       }}
       salvar={complemento => {
         setComplementos(atual => ({ ...atual, [guiaAberta.id]: complemento }));
@@ -362,22 +446,13 @@ export function FilaTiss({ podeBaixar, podeComprovar, abrirLotes, abrirContrato 
       fechar={() => setDrawer(null)}
       abrirContrato={abrirContrato ? () => { setDrawer(null); abrirContrato(guiaAberta.codigoContrato); } : null} />}
 
-    {drawer?.tipo === 'comum' && <DadosEmComum quantidade={selecao.size} fechar={() => setDrawer(null)} aplicar={dados => {
-      setComplementos(atual => {
-        const nova = { ...atual };
-        for (const id of selecao.keys()) nova[id] = { ...nova[id], dados: { ...dados, ...nova[id]?.dados } };
-        return nova;
-      });
-      limparPendencias(selecao.keys());
-      setDrawer(null);
-      setNoticia({ tom: 'info', texto: 'Dados em comum aplicados aos campos vazios.' });
-    }} />}
-
     {drawer?.tipo === 'previa' && <Drawer titulo={resultado ? 'Lotes arquivados' : 'Revisão do lote'} contexto="Faturamento SP/SADT"
       fechar={() => setDrawer(null)} ocupado={ocupada} rodape={resultado
         ? <button className="tiss-acao tiss-primaria" onClick={() => { setDrawer(null); abrirLotes(); }}>Ver histórico</button>
-        : <><ErroAcao mensagem={falha || (previa && !previa.valida && 'Corrija as pendências da conferência antes de confirmar o fechamento.')} />
+        : <><ErroAcao mensagem={falha || (excesso && 'A remessa ultrapassa o limite de tamanho. Nenhum lote foi emitido.') || (previa && !previa.valida && 'Corrija as pendências da conferência antes de confirmar o fechamento.')} />
           <button className="tiss-acao" disabled={ocupada} onClick={() => setDrawer(null)}>Voltar à fila</button>
+          {abrirContrato && excesso?.codigoContrato && !excesso.limiteDoSistema &&
+            <button className="tiss-acao" disabled={ocupada} onClick={() => { setDrawer(null); abrirContrato(excesso.codigoContrato); }}>Revisar limite do contrato</button>}
           {previa?.pendencias.some(p => p.autorizacaoId) && <button className="tiss-acao" onClick={retirarImpedidas}>Retirar impedidas</button>}
           {falha && !previa && <button className="tiss-acao tiss-primaria" onClick={prever} disabled={ocupada}>Revalidar seleção</button>}
           {previa?.valida && <button className="tiss-acao tiss-primaria" onClick={fecharLote} disabled={ocupada || !comando}>
@@ -389,7 +464,7 @@ export function FilaTiss({ podeBaixar, podeComprovar, abrirLotes, abrirContrato 
         <Aviso tom="sucesso">O fechamento foi confirmado. Os arquivos estão no histórico.</Aviso>
         <LotesArquivados emissao={resultado} podeBaixar={podeBaixar} />
       </> : <ResumoPrevia previa={previa} guias={itens.filter(guia => selecao.has(guia.id))}
-        abrirGuia={id => setDrawer({ tipo: 'guia', id })} />}
+        abrirGuia={id => abrirGuia(id, true)} />}
     </Drawer>}
   </div>;
 }

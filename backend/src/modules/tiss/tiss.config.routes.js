@@ -2,10 +2,14 @@ const express = require('express');
 const { z } = require('zod');
 const { validateOrigin, doubleCsrfProtection } = require('../../middlewares/csrf.js');
 const { codigoTuss22, versaoTuss, CatalogoTussTiss } = require('./tiss.models.js');
+const { modeloCampos } = require('./tiss.modelo-faturamento.js');
+const { cpfExecutante, grauParticipacao, codigoCredenciado, modalidadesHonorarios } = require('./tiss.equipe.js');
 const { id, codigo, requestId, dia, pagina, validar, leitura, escrita } = require('./tiss.http.js');
 const {
   listarCadastro, criarCadastro, listarContratos, consultarContrato, salvarContrato, consultarTarifa,
-  listarCoberturas, consultarCobertura, salvarCobertura, consultarTermo, listarContratosElegiveis
+  listarCoberturas, consultarCobertura, salvarCobertura, consultarTermo, listarContratosElegiveis,
+  consultarModeloGlobal, salvarModeloFaturamento, listarProfissionaisCredenciamento,
+  listarCredenciamentosConvenio, salvarCredenciamentosConvenio
 } = require('./tiss.config.service.js');
 const { pesquisarTermosTuss } = require('./tiss.busca-tuss.js');
 
@@ -14,6 +18,14 @@ const versao = z.number().int().positive();
 const vigencia = z.strictObject({ inicio: dia, fim: dia.nullable().default(null) })
   .refine(v => !v.fim || v.fim > v.inicio);
 const tuss = z.string().regex(codigoTuss22);
+const credenciamento = z.strictObject({
+  profissionalId: id, codigoPrestador: codigoCredenciado.optional(), codigoTuss: tuss.optional(),
+  grauPart: z.string().regex(grauParticipacao).optional()
+}).refine(item => (item.codigoPrestador || item.grauPart) && (!item.grauPart || item.codigoTuss));
+const credenciamentosConvenio = z.array(z.strictObject({
+  profissionalId: id, codigoPrestador: codigoCredenciado.optional(), cpf: cpfExecutante.optional()
+}).refine(item => item.codigoPrestador || item.cpf)).max(200)
+  .refine(itens => new Set(itens.map(item => item.profissionalId)).size === itens.length);
 const edicao = z.string().regex(versaoTuss);
 const camposRecorte = {
   data: dia.optional(),
@@ -52,13 +64,20 @@ const contratoCampos = {
     guiaUnicaPorAutorizacao: z.boolean().optional(),
     exigirComprovacao: z.boolean().optional(),
     permitirValorZero: z.boolean().optional(),
-    exigirAssinaturaDigital: z.boolean().optional()
+    exigirAssinaturaDigital: z.boolean().optional(),
+    modeloFaturamento: modeloCampos.optional(),
+    credenciamentosExecutantes: z.array(credenciamento).max(200)
+      .refine(itens => new Set(itens.map(item => item.profissionalId + ':' + (item.codigoTuss ?? ''))).size === itens.length).optional()
   }),
   catalogoTussVersao: edicao.optional(),
   tarifas: z.array(z.strictObject({
     codigoTuss: tuss,
     valorCentavos: z.number().int().min(0).max(9_999_999_999),
-    exigeAutorizacao: z.boolean().optional()
+    exigeAutorizacao: z.boolean().optional(),
+    honorarios: z.enum(modalidadesHonorarios).nullable().optional(),
+    grauPart: z.string().regex(grauParticipacao).nullable().optional(),
+    exigeIndicacaoClinica: z.boolean().optional(),
+    exigeDadosCirurgicos: z.boolean().optional()
   })).transform(itens => [...itens].sort((a, b) => a.codigoTuss.localeCompare(b.codigoTuss))).default([]),
   requestId
 };
@@ -94,6 +113,14 @@ function criarRotasConfiguracao(exigirConfiguracao) {
   const routes = express.Router();
   const proteger = [exigirConfiguracao, validateOrigin, doubleCsrfProtection];
 
+  routes.get('/modelos-faturamento', exigirConfiguracao, async (req, res) => {
+    leitura(res, await consultarModeloGlobal(req.tiss.clinicaId));
+  });
+  routes.patch('/modelos-faturamento', proteger, async (req, res) => {
+    const entrada = validar(z.strictObject({ convenioId: id.optional(), valores: modeloCampos.omit({ solicitanteDoContrato: true }) }), req.body);
+    leitura(res, await salvarModeloFaturamento(req.tiss.clinicaId, entrada));
+  });
+
   for (const [path, tipo, body] of [
     ['/entidades-faturadoras', 'entidade', entidadeBody],
     ['/unidades-executantes', 'unidade', unidadeBody]
@@ -111,6 +138,17 @@ function criarRotasConfiguracao(exigirConfiguracao) {
   });
   routes.post('/contratos', proteger, async (req, res) => {
     escrita(res, await salvarContrato(req.tiss, validar(contratoNovo, req.body)));
+  });
+  routes.get('/configuracao/profissionais-executantes', exigirConfiguracao, async (req, res) => {
+    leitura(res, await listarProfissionaisCredenciamento(req.tiss.clinicaId));
+  });
+  routes.get('/convenios/:convenioId/credenciamentos', exigirConfiguracao, async (req, res) => {
+    leitura(res, await listarCredenciamentosConvenio(req.tiss.clinicaId, validar(id, req.params.convenioId)));
+  });
+  routes.put('/convenios/:convenioId/credenciamentos', proteger, async (req, res) => {
+    const convenioId = validar(id, req.params.convenioId);
+    const { credenciamentos } = validar(z.strictObject({ credenciamentos: credenciamentosConvenio }), req.body);
+    leitura(res, await salvarCredenciamentosConvenio(req.tiss.clinicaId, convenioId, credenciamentos));
   });
   routes.get('/convenios/:convenioId/contratos', exigirConfiguracao, async (req, res) => {
     const convenioId = validar(id, req.params.convenioId);

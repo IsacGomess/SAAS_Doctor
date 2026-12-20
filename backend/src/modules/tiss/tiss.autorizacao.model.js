@@ -71,6 +71,19 @@ const vigencia = new Schema({
   fim: { type: String, default: null, validate(value) { return value === null || (dataCalendario(value) && value >= this.inicio); } }
 }, subdoc);
 
+const contratadoSolicitante = new Schema({
+  proprio: Boolean, codigo: String, codigoNaoInformado: Boolean, nome: String
+}, subdoc);
+const solicitacaoOriginal = new Schema({
+  guiaPrincipal: { type: String, maxlength: 20 },
+  validadeSenha: { ...dia, required: false },
+  tipoIdent: { type: String, match: /^0[1-9]$/ },
+  dataSolicitacao: { ...dia, required: false },
+  indicacaoClinica: { type: String, maxlength: 500 },
+  atendimentoRN: { type: String, enum: ['S', 'N'] },
+  indicacaoAcidente: { type: String, enum: ['0', '1', '2', '9'] }
+}, subdoc);
+
 const schema = new Schema({
   clinicaId: objetoId('Clinica'),
   pacienteId: objetoId('Patient'),
@@ -79,9 +92,8 @@ const schema = new Schema({
   solicitante: { type: credencialSolicitante, immutable: true },
   ajusteSolicitante: { type: credencialSolicitante },
   motivoCboDesconhecido: { type: String, maxlength: 240 },
-  contratadoSolicitante: { type: new Schema({
-    proprio: Boolean, codigo: String, codigoNaoInformado: Boolean, nome: String
-  }, subdoc), immutable: true },
+  contratadoSolicitante: { type: contratadoSolicitante },
+  solicitacaoOriginal: { type: solicitacaoOriginal },
   operadoraId: objetoId('OperadoraTiss'),
   codigoPrestador: { type: String, required: true, maxlength: 14 },
   codigoCobertura: codigo,
@@ -99,7 +111,8 @@ const schema = new Schema({
   revisao: { type: Number, required: true, default: 0, min: 0, validate: Number.isSafeInteger },
   revisoesCadastro: { type: [new Schema({
     auditoria: { type: auditoria, required: true }, vigencia, procedimentos: [procedimento],
-    ajusteSolicitante: { type: credencialSolicitante }, motivoCboDesconhecido: String
+    ajusteSolicitante: { type: credencialSolicitante }, motivoCboDesconhecido: String,
+    contratadoSolicitante: { type: contratadoSolicitante }, solicitacaoOriginal: { type: solicitacaoOriginal }
   }, subdoc)], select: false, default: undefined },
   eventos: { type: [evento], select: false },
   emissoes: { type: [new Schema({

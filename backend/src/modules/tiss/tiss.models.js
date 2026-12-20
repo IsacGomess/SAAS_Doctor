@@ -1,4 +1,6 @@
 const mongoose = require('mongoose');
+const { modeloSchema } = require('./tiss.modelo-faturamento.js');
+const { cpfExecutante, grauParticipacao, modalidadesHonorarios } = require('./tiss.equipe.js');
 
 const { Schema } = mongoose;
 
@@ -58,10 +60,20 @@ const concessaoSchema = new Schema({
 
 concessaoSchema.index({ clinicaId: 1, usuarioId: 1 }, { unique: true });
 
+const credenciamentoExecutante = new Schema({
+  profissionalId: objectId('User'),
+  cpf: { type: String, validate: valor => cpfExecutante.safeParse(valor).success },
+  codigoPrestador: { type: String, maxlength: 14 },
+  codigoTuss: { type: String, match: /^\d{8}$/ },
+  grauPart: { type: String, match: grauParticipacao }
+}, { _id: false, strict: 'throw' });
+
 const convenioOperadoraSchema = new Schema({
   clinicaId: objectId('Clinica', { immutable: true }),
   convenioId: objectId('Convenio', { immutable: true }),
   operadoraId: objectId('OperadoraTiss', { immutable: true }),
+  modeloFaturamento: { type: modeloSchema },
+  credenciamentosExecutantes: { type: [credenciamentoExecutante], default: undefined },
   criadoPor: objectId('User', { immutable: true }),
   requestId: { type: String, required: true, lowercase: true, minlength: 36, maxlength: 36, immutable: true }
 }, { ...options, timestamps: { createdAt: true, updatedAt: false } });
@@ -108,12 +120,18 @@ const regrasContratoSchema = new Schema({
   guiaUnicaPorAutorizacao: Boolean,
   exigirComprovacao: Boolean,
   permitirValorZero: Boolean,
-  exigirAssinaturaDigital: Boolean
+  exigirAssinaturaDigital: Boolean,
+  modeloFaturamento: { type: modeloSchema },
+  credenciamentosExecutantes: { type: [credenciamentoExecutante], default: undefined }
 }, { _id: false, strict: 'throw' });
 
 const codigoTuss22 = /^\d{8}$/;
 const versaoTuss = /^\d{4}(?:0[1-9]|1[0-2])$/;
 const tarifaSchema = new Schema({
+  honorarios: { type: String, enum: modalidadesHonorarios },
+  grauPart: { type: String, match: grauParticipacao },
+  exigeIndicacaoClinica: Boolean,
+  exigeDadosCirurgicos: Boolean,
   codigoTuss: { type: String, required: true, match: codigoTuss22 },
   valorCentavos: { type: Number, required: true, min: 0, max: 9_999_999_999, validate: Number.isSafeInteger },
   exigeAutorizacao: { type: Boolean }

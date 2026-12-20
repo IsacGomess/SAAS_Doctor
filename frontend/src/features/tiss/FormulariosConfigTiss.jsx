@@ -2,11 +2,13 @@ import { useCallback, useState } from 'react';
 import { Estado, Aviso } from './PainelTiss';
 import { consultarClinicaCadastro, consultarVinculos, criarCadastro, listarTodas, revisarContrato } from './tissApi';
 import { diaTiss, useGravacaoTiss } from './operacaoTiss';
-import { codigoErro, erroTiss } from './selecaoTiss';
+import { codigoErro, erroTiss, grausParticipacao } from './selecaoTiss';
 import { useConsultaTiss } from './useConsultaTiss';
 import { useErrosFormulario } from './useErrosFormulario';
 import { ErroAcao, ErroCampo } from './ErrosFormulario';
 import BuscaProcedimentoTuss from './BuscaProcedimentoTuss';
+import { CamposModeloFaturamento } from './ConferenciaTiss';
+import { CredenciamentosContratoTiss } from './CredenciamentosContratoTiss';
 
 const faturadora = '/entidades-faturadoras';
 const unidade = '/unidades-executantes';
@@ -139,6 +141,31 @@ function TarifasContrato({ tarifas, alterar, data, regra, ocupado, validacao, ve
         </label>
         {regra === 'por_procedimento' && <label className="tiss-check-linha"><input type="checkbox" checked={item.exigeAutorizacao}
           onChange={e => editar(item.codigoTuss, { exigeAutorizacao: e.target.checked })} /> Exige autorização</label>}
+        <details className="tiss-campo-largo">
+          <summary>Regras específicas do procedimento</summary>
+          <label className="tiss-campo mt-2">Identificação do executante na guia
+            <select value={item.honorarios ?? ''} onChange={e => editar(item.codigoTuss, { honorarios: e.target.value })}>
+              <option value="">Sem discriminação do profissional</option>
+              <option value="identificacao">Identificar executante por exigência contratual, sem honorários</option>
+              <option value="individual">Honorários de profissional individual</option>
+              <option value="equipe">Honorários de procedimento realizado por equipe</option>
+            </select>
+          </label>
+          {item.honorarios && <label className="tiss-campo">Grau padrão do procedimento
+            <select value={item.grauPart ?? ''} onChange={e => editar(item.codigoTuss, { grauPart: e.target.value })}>
+              <option value="">Sem padrão</option>
+              {grausParticipacao.map(([codigo, nome]) => <option key={codigo} value={codigo}>{nome}</option>)}
+            </select>
+            <small>Use somente o grau previsto no contrato. A exceção do profissional neste procedimento prevalece.</small>
+          </label>}
+          <small className="d-block tiss-muted">{item.honorarios
+            ? 'O XML usará o executante confirmado na agenda. Confira o credenciamento e, para honorários, o grau de participação por procedimento.'
+            : 'Sem equipeSadt automática. Use esta opção quando não houver honorários ou exigência de identificação individual.'}</small>
+          <label className="tiss-check-linha"><input type="checkbox" checked={item.exigeIndicacaoClinica ?? false}
+            onChange={e => editar(item.codigoTuss, { exigeIndicacaoClinica: e.target.checked })} /> Exige indicação clínica pela regra do procedimento</label>
+          <label className="tiss-check-linha"><input type="checkbox" checked={item.exigeDadosCirurgicos ?? false}
+            onChange={e => editar(item.codigoTuss, { exigeDadosCirurgicos: e.target.checked })} /> Exige via de acesso e técnica cirúrgica</label>
+        </details>
         <button type="button" className="tiss-link" onClick={() => alterar(tarifas.filter(tarifa => tarifa.codigoTuss !== item.codigoTuss))}>
           Remover tarifa <span className="visually-hidden">{item.codigoTuss}</span>
         </button>
@@ -160,9 +187,12 @@ export function FormularioContrato({ contrato, operadoraInicial, cancelar, salvo
   const [regra, setRegra] = useState(contrato?.regras?.autorizacao ?? 'sempre');
   const [inicio, setInicio] = useState(contrato?.vigenciaDeclarada.inicio ?? diaTiss());
   const [permitirZero, setPermitirZero] = useState(contrato?.regras?.permitirValorZero === true);
+  const [modelo, setModelo] = useState(contrato?.regras?.modeloFaturamento ?? {});
+  const [credenciamentos, setCredenciamentos] = useState(contrato?.regras?.credenciamentosExecutantes ?? []);
   const [tarifas, setTarifas] = useState(() => (contrato?.tarifas ?? []).map(item => ({
     codigoTuss: item.codigoTuss, termo: item.termo, versao: contrato.catalogoTussVersao,
-    valor: (item.valorCentavos / 100).toFixed(2).replace('.', ','), exigeAutorizacao: item.exigeAutorizacao === true
+    valor: (item.valorCentavos / 100).toFixed(2).replace('.', ','), exigeAutorizacao: item.exigeAutorizacao === true,
+    honorarios: item.honorarios, grauPart: item.grauPart, exigeIndicacaoClinica: item.exigeIndicacaoClinica, exigeDadosCirurgicos: item.exigeDadosCirurgicos
   })));
   const validacao = useErrosFormulario();
   const { gravar, ocupado, erro } = useGravacaoTiss();
@@ -181,13 +211,23 @@ export function FormularioContrato({ contrato, operadoraInicial, cancelar, salvo
     if (!inicio) invalidos.inicio = 'Informe o início da vigência.';
     if (fim && fim <= inicio) invalidos.fim = 'O fim deve ser posterior ao início da vigência.';
     if (!rascunho && !tarifas.length) invalidos.tarifas = 'Adicione pelo menos uma tarifa ou salve como rascunho.';
+    const registros = credenciamentos.map(item => Object.fromEntries(Object.entries(item).flatMap(([campo, valor]) =>
+      valor?.trim() ? [[campo, valor.trim()]] : [])));
+    const chaves = new Set(registros.map(item => [item.profissionalId, item.codigoTuss].join(':')));
+    if (chaves.size !== registros.length || registros.some(item => !item.profissionalId || (!item.codigoPrestador && !item.grauPart) ||
+      (item.codigoTuss && !tarifas.some(tarifa => tarifa.codigoTuss === item.codigoTuss)))) {
+      invalidos.credenciamentos = 'Informe o profissional e o código ou grau documentado. Use uma entrada por profissional e procedimento com tarifa.';
+    }
     const precos = tarifas.map(item => {
       const valorCentavos = centavos(item.valor);
       if (valorCentavos === null || (valorCentavos === 0 && !permitirZero)) {
         invalidos['tarifa-' + item.codigoTuss] = 'Informe um valor válido para este procedimento.';
       }
       return { codigoTuss: item.codigoTuss, valorCentavos,
-        ...(regra === 'por_procedimento' && { exigeAutorizacao: item.exigeAutorizacao }) };
+        ...(regra === 'por_procedimento' && { exigeAutorizacao: item.exigeAutorizacao }),
+        honorarios: item.honorarios || null, grauPart: item.honorarios && item.grauPart || null,
+        exigeIndicacaoClinica: item.exigeIndicacaoClinica === true,
+        exigeDadosCirurgicos: item.exigeDadosCirurgicos === true };
     });
     validacao.definirCampos(invalidos);
     if (Object.keys(invalidos).length) return;
@@ -201,6 +241,8 @@ export function FormularioContrato({ contrato, operadoraInicial, cancelar, salvo
       comunicacao: campos.get('comunicacao'), formatoRemessa: campos.get('formato'), limiteGuias: Number(campos.get('limite')),
       regras: {
         autorizacao: regra, ...Object.fromEntries(regras.map(([chave]) => [chave, campos.has(chave)])),
+        modeloFaturamento: Object.fromEntries(Object.entries(modelo).filter(([, valor]) => valor !== '')),
+        credenciamentosExecutantes: registros,
         ...(campos.get('prazoEnvioDias') && { prazoEnvioDias: Number(campos.get('prazoEnvioDias')) }),
         ...(campos.get('limiteArquivoBytes') && { limiteArquivoBytes: Number(campos.get('limiteArquivoBytes')) })
       },
@@ -255,6 +297,7 @@ export function FormularioContrato({ contrato, operadoraInicial, cancelar, salvo
           </label>)}
         <label className="tiss-campo">Código do prestador na operadora<input name="codigoPrestador" required maxLength={14}
           defaultValue={contrato?.codigoPrestador} {...validacao.campo('codigoPrestador')} />
+          <small>Código do prestador contratado. A identificação individual é configurada nos credenciamentos.</small>
           <ErroCampo validacao={validacao} campo="codigoPrestador" />
         </label>
         <label className="tiss-campo">Início da vigência<input type="date" required value={inicio} onChange={e => setInicio(e.target.value)}
@@ -284,6 +327,7 @@ export function FormularioContrato({ contrato, operadoraInicial, cancelar, salvo
           ].map(([chave, rotulo, valor, max]) => <label className="tiss-campo" key={chave}>{rotulo}
             <input name={chave} type="number" min={1} max={max} required={chave === 'limite'} defaultValue={valor ?? ''}
               {...validacao.campo(chave)} /><ErroCampo validacao={validacao} campo={chave} />
+            {chave === 'limiteArquivoBytes' && <small>Somente se a operadora limitar o tamanho da remessa. 1 KiB = 1.024 bytes. Em branco, vale o teto do sistema de 4 MiB.</small>}
           </label>)}
           {regras.map(([chave, rotulo]) => <label className="tiss-check-linha" key={chave}>
             {chave === 'permitirValorZero' ? <input type="checkbox" name={chave} checked={permitirZero} onChange={e => setPermitirZero(e.target.checked)} />
@@ -291,6 +335,17 @@ export function FormularioContrato({ contrato, operadoraInicial, cancelar, salvo
           </label>)}
         </fieldset>
       </details>
+      <details className="tiss-regras">
+        <summary>Modelo de faturamento deste contrato</summary>
+        <p className="small tiss-muted mt-2">Os valores definidos prevalecem sobre os modelos do convênio e da clínica durante a vigência desta revisão.</p>
+        <fieldset className="border-0 p-0" disabled={ocupado}>
+          <p className="small tiss-muted">Defina o prestador solicitante apenas se o contrato estabelecer a regra para pedidos internos sem prestador registrado.</p>
+          <CamposModeloFaturamento contrato dados={modelo} vazio="Herdar do convênio ou da clínica"
+            mudar={(campo, valor) => setModelo(atual => ({ ...atual, [campo]: valor }))} />
+        </fieldset>
+      </details>
+      <CredenciamentosContratoTiss itens={credenciamentos} mudar={setCredenciamentos} tarifas={tarifas}
+        validacao={validacao} ocupado={ocupado} />
     </>}
     <Acoes cancelar={cancelar} ocupado={ocupado} indisponivel={!dados} rascunho
       erro={erro || validacao.resumo} rotulo={contrato ? 'Publicar revisão' : 'Salvar contrato'} />

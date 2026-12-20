@@ -4,19 +4,27 @@ import { consultarAutorizacao, revisarAutorizacao } from './tissApi';
 import { useConsultaTiss } from './useConsultaTiss';
 import { useGravacaoTiss } from './operacaoTiss';
 import { ErroAcao } from './ErrosFormulario';
-import { BuscaCboTiss } from './BuscaCboTiss';
-import { dataBR, erroTiss } from './selecaoTiss';
+import { CboDoSolicitante, OrigemCbo } from './BuscaCboTiss';
+import { useErrosFormulario } from './useErrosFormulario';
+import { codigoErro, dataBR, erroTiss, lerDadosDaSolicitacao } from './selecaoTiss';
+import { DadosSolicitacaoTiss } from './DadosSolicitacaoTiss';
 
 const campos = [['nome', 'Nome do solicitante', 70], ['conselho', 'Conselho', 7], ['registro', 'Registro profissional', 15],
   ['uf', 'UF', 2], ['nomeConselhoOutro', 'Nome do outro conselho', 70]];
 
 function FormularioRevisao({ autorizacao, concluir, cancelar }) {
   const { gravar, ocupado, erro } = useGravacaoTiss();
-  const [cbo, setCbo] = useState(autorizacao.solicitante.cbo ?? '');
-  const [motivo, setMotivo] = useState(autorizacao.motivoCboDesconhecido ?? '');
+  const validacao = useErrosFormulario();
   async function enviar(evento) {
     evento.preventDefault();
     const form = new FormData(evento.currentTarget);
+    const cbo = form.get('cboSolicitante');
+    const motivo = form.get('motivoCbo');
+    if (motivo !== null && !motivo.trim()) {
+      validacao.definirCampos({ motivoCbo: 'Descreva a tentativa de obter o CBO.' });
+      return;
+    }
+    validacao.limpar();
     const ajuste = Object.fromEntries(campos.flatMap(([campo]) => {
       const valor = form.get(campo)?.trim();
       return valor && valor !== autorizacao.solicitante[campo] ? [[campo, valor]] : [];
@@ -27,12 +35,22 @@ function FormularioRevisao({ autorizacao, concluir, cancelar }) {
       procedimentos: autorizacao.procedimentos.map((item, i) => ({
         codigoTuss: item.codigoTuss, quantidadeAutorizada: Number(form.get('qtd-' + i))
       })),
-      ajusteSolicitante: ajuste, motivoCboDesconhecido: cbo ? null : motivo.trim() || null
+      ajusteSolicitante: ajuste, motivoCboDesconhecido: motivo?.trim() || null,
+      ...lerDadosDaSolicitacao(form, autorizacao.contratadoSolicitante),
+      ...(motivo && { tentativaObterCboConfirmada: form.has('tentativaObterCboConfirmada') })
     };
-    const resultado = await gravar(entrada, dados => revisarAutorizacao(autorizacao.id, dados));
+    const resultado = await gravar(entrada, async dados => {
+      try { return await revisarAutorizacao(autorizacao.id, dados); }
+      catch (falha) {
+        const campo = { TISS_CBO_INCOMPATIVEL: 'cbo', TISS_CBO_EXCECAO_INCOMPATIVEL: 'motivoCbo' }[codigoErro(falha)];
+        if (campo) validacao.definirCampos({ [campo]: erroTiss(falha, 'Confira este campo.') });
+        throw falha;
+      }
+    });
     if (resultado) concluir(resultado);
   }
-  return <form className="tiss-editar-contrato" onSubmit={enviar}>
+  const { solicitante } = autorizacao;
+  return <form className="tiss-editar-contrato" onSubmit={enviar} {...validacao.formProps}>
     <fieldset className="tiss-grade-form border-0 p-0" disabled={ocupado}>
       <legend>Corrigir autorização e solicitante</legend>
       <label className="tiss-campo">Início da vigência<input type="date" name="inicio" required defaultValue={autorizacao.vigencia.inicio} /></label>
@@ -45,16 +63,14 @@ function FormularioRevisao({ autorizacao, concluir, cancelar }) {
       </label>)}
       {campos.map(([campo, rotulo, tamanho]) => <label className="tiss-campo" key={campo}>{rotulo}
         <input name={campo} maxLength={tamanho} defaultValue={autorizacao.solicitante[campo] ?? ''} /></label>)}
-      <BuscaCboTiss data={autorizacao.dataAutorizacao} valor={cbo} selecionar={setCbo} ocupado={ocupado} />
-      {cbo && <small>CBO informado · {cbo}</small>}
-      {autorizacao.solicitanteExternoId && !cbo && <label className="tiss-campo tiss-campo-largo">
-        Justificativa de CBO indisponível após tentativa de obtenção
-        <textarea rows={2} maxLength={240} value={motivo} onChange={evento => setMotivo(evento.target.value)} />
-        <small>O código 999999 é reservado à exceção do solicitante quando o CBO não pôde ser obtido.</small>
-      </label>}
+      <CboDoSolicitante data={autorizacao.dataAutorizacao} cbo={solicitante.cbo} descricao={solicitante.cboDescricao}
+        origem={solicitante.origemCbo} motivoSalvo={autorizacao.motivoCboDesconhecido}
+        externo={Boolean(autorizacao.solicitanteExternoId)} ocupado={ocupado} validacao={validacao} revisar />
+      <DadosSolicitacaoTiss contratado={autorizacao.contratadoSolicitante} solicitacao={autorizacao.solicitacaoOriginal}
+        externo={Boolean(autorizacao.solicitanteExternoId)} />
     </fieldset>
     <div className="tiss-form-acoes">
-      <ErroAcao mensagem={erro} />
+      <ErroAcao mensagem={erro || validacao.resumo} />
       <button type="button" className="tiss-acao" disabled={ocupado} onClick={cancelar}>Voltar aos detalhes</button>
       <button className="tiss-acao tiss-primaria" disabled={ocupado}>{ocupado ? 'Salvando…' : 'Salvar revisão da autorização'}</button>
     </div>
@@ -81,7 +97,11 @@ export function RevisarAutorizacaoTiss({ id, concluir }) {
       <div><dt>Sessões restantes</dt><dd>{contagem.disponiveis}</dd></div>
       <div><dt>Solicitante</dt><dd>{solicitante.nome || 'Não informado'}</dd></div>
       <div><dt>Conselho e registro</dt><dd>{[solicitante.conselho, solicitante.registro, solicitante.uf].filter(Boolean).join(' · ') || 'Não informado'}</dd></div>
-      <div><dt>CBO</dt><dd>{solicitante.cbo || (autorizacao.motivoCboDesconhecido ? 'Exceção justificada' : 'Não informado')}</dd></div>
+      <div><dt>CBO</dt><dd>{solicitante.cbo
+        ? [solicitante.cbo, solicitante.cboDescricao].filter(Boolean).join(' · ')
+        : autorizacao.motivoCboDesconhecido ? '999999 · Exceção justificada' : 'Não informado · Pendente para emissão'}
+        <OrigemCbo origem={solicitante.origemCbo} />
+      </dd></div>
     </dl>
     {!solicitante.cbo && autorizacao.motivoCboDesconhecido && <p className="small">{autorizacao.motivoCboDesconhecido}</p>}
     <button type="button" className="tiss-acao" onClick={() => setEdicao(true)}>Editar autorização</button>

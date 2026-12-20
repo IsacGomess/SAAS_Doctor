@@ -57,7 +57,7 @@ async function listarVinculos(clinicaId, { cursor, limite }) {
   const filtro = { clinicaId };
   if (cursor) filtro._id = { $gt: cursor };
   const vinculos = await ConvenioOperadora.find(filtro)
-    .sort({ _id: 1 }).limit(limite + 1).select('convenioId operadoraId createdAt').read('primary').lean();
+    .sort({ _id: 1 }).limit(limite + 1).select('convenioId operadoraId createdAt modeloFaturamento').read('primary').lean();
   const pagina = vinculos.slice(0, limite);
   if (!pagina.length) return { itens: [], proximoCursor: null };
 
@@ -75,6 +75,7 @@ async function listarVinculos(clinicaId, { cursor, limite }) {
     const operadora = operadorasPorId.get(item.operadoraId);
     return {
       ...item,
+      modeloFaturamento: vinculo.modeloFaturamento ?? {},
       convenioNome: convenio?.nome ?? null,
       convenioAtivo: convenio?.ativo === true,
       operadoraNome: operadora?.nome ?? null,

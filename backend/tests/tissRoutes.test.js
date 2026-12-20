@@ -505,6 +505,64 @@ function gravar(app, url, body, headers = { ...session(), origin: ORIGIN }) {
   return request(app, url, { method: 'POST', headers, body });
 }
 
+test('modelos são persistidos por escopo e exigem permissão de configuração, CSRF e campos permitidos', async t => {
+  const { vinculos } = prepararConfiguracao(t);
+  const clinicas = [{ _id: CLINICA_A }, { _id: CLINICA_B }];
+  t.mock.method(Clinica.collection, 'findOne', async ({ _id }, { projection }) => {
+    assert.deepEqual(projection, { tissModeloFaturamento: 1 });
+    return clinicas.find(doc => doc._id === String(_id)) ?? null;
+  });
+  for (const [modelo, registros, campo] of [
+    [Clinica, clinicas, 'tissModeloFaturamento'], [ConvenioOperadora, vinculos, 'modeloFaturamento']
+  ]) {
+    t.mock.method(modelo.collection, 'findOneAndUpdate', async (filtro, alteracao, opcoes) => {
+      const doc = registros.find(item => Object.entries(filtro).every(([chave, valor]) => item[chave] === String(valor)));
+      assert.ok(opcoes.session);
+      assert.deepEqual(opcoes.projection, { [campo]: 1 });
+      if (doc && alteracao.$set?.[campo]) doc[campo] = alteracao.$set[campo].toObject();
+      if (doc && alteracao.$unset) delete doc[campo];
+      return doc ?? null;
+    });
+  }
+  const app = makeApp();
+  const url = '/api/tiss/modelos-faturamento';
+  const patch = (body, headers = { ...session(), origin: ORIGIN }) => request(app, url, { method: 'PATCH', body, headers });
+  assert.deepEqual((await request(app, url)).body.data, {});
+  assert.equal((await patch({ valores: {} }, { ...session({ csrf: false }), origin: ORIGIN })).status, 403);
+  assert.equal((await patch({ valores: { cboSolicitante: '999999' } })).status, 400);
+  assert.equal((await patch({ valores: { indicacaoAcidente: '9' } })).status, 400);
+  assert.equal((await patch({ valores: { tipoAtendimento: '02' } })).status, 400);
+  assert.equal((await patch({ clinicaId: CLINICA_B, valores: {} })).status, 400);
+  assert.equal((await patch({ valores: { tipoIdent: '03' } })).status, 400);
+  assert.equal((await patch({ valores: { identificacaoExecutante: 'automatico' } })).status, 400);
+  for (const valores of [{ solicitanteDoContrato: true }, { atendimentoRN: 'N' }, { grauPart: '12' }]) {
+    assert.equal((await patch({ valores })).status, 400);
+  }
+  const global = { tipoAtendimento: '03', seriado: false, identificacaoExecutante: 'cpf' };
+  assert.equal((await patch({ valores: global })).status, 200);
+  assert.deepEqual((await request(app, url, { headers: session() })).body.data, global);
+  assert.equal((await patch({ convenioId: CONVENIO_A, valores: { regimeAtendimento: '02' } })).status, 200);
+  assert.equal(vinculos[0].modeloFaturamento.regimeAtendimento, '02');
+  assert.deepEqual(clinicas[0].tissModeloFaturamento, global);
+  User.findById.mock.mockImplementation(() => ({
+    select: async () => ({ _id: ATOR, clinicaId: CLINICA_B, isActive: true, tokenVersion: 1, role: 'administrador' })
+  }));
+  assert.deepEqual((await request(app, url)).body.data, {});
+  assert.equal((await patch({ convenioId: CONVENIO_A, valores: {} })).status, 404);
+  assert.equal(vinculos[0].modeloFaturamento.regimeAtendimento, '02');
+  User.findById.mock.mockImplementation(() => ({
+    select: async () => ({ _id: ATOR, clinicaId: CLINICA_A, isActive: true, tokenVersion: 1, role: 'administrador' })
+  }));
+  assert.deepEqual((await patch({ valores: { tipoAtendimento: '23' } })).body.data, { tipoAtendimento: '23' });
+  assert.deepEqual((await patch({ valores: {} })).body.data, {});
+  assert.equal(clinicas[0].tissModeloFaturamento, undefined);
+  assert.deepEqual((await patch({ convenioId: CONVENIO_A, valores: {} })).body.data, {});
+  assert.equal(vinculos[0].modeloFaturamento, undefined);
+  ConcessaoTiss.find.mock.mockImplementation(() => query([{ capacidades: ['tiss.read', 'tiss.billing.manage'], revogadoEm: null }]));
+  assert.equal((await request(app, url)).status, 403);
+  assert.equal((await patch({ valores: {} })).status, 403);
+});
+
 const entidade = {
   codigo: 'FAT-SIM', nome: 'Nova faturadora sintética', documento: { tipo: 'cpf', numero: '00000000000' }, requestId: solicitacao(10)
 };
@@ -515,6 +573,118 @@ const dadosContrato = {
   catalogoTussVersao: EDICAO_TUSS, tarifas: [{ codigoTuss: CODIGO_TUSS, valorCentavos: 0, exigeAutorizacao: true }],
   requestId: solicitacao(20)
 };
+
+test('perfil assistencial busca a tabela 24 sem concessão financeira e protege a correção do membro', async t => {
+  const { auth } = setup(t, { capacidades: null });
+  const anterior = process.env.RESEND_API_KEY;
+  process.env.RESEND_API_KEY = 're_fixture_local';
+  t.after(() => { if (anterior === undefined) delete process.env.RESEND_API_KEY; else process.env.RESEND_API_KEY = anterior; });
+  const app = express();
+  app.use(cookieParser(), express.json());
+  app.use('/api/users', require('../src/modules/users/user.routes.js'));
+  app.use((error, req, res, next) => error.code === 'EBADCSRFTOKEN' ? res.status(403).json({}) : next(error));
+  const url = '/api/users/cbo?data=2026-12-17&q=';
+  assert.equal((await request(app, url + '223605', { headers: {} })).status, 401);
+  for (const q of ['223605', 'fisioterapeuta']) {
+    const resposta = await request(app, url + q);
+    assert.equal(resposta.status, 200);
+    assert.ok(resposta.body.itens.some(item => item.codigo === '223605' && item.nome === 'Fisioterapeuta geral'));
+  }
+  const alvo = '000000000000000000000081';
+  const perfil = { _id: alvo, role: 'fisioterapeuta', cboTiss: '000000' };
+  const self = await request(app, '/api/users/me', { method: 'PATCH', headers: { ...session(), origin: ORIGIN },
+    body: { cboTiss: 'Fisioterapeuta geral' } });
+  assert.equal(self.status, 400);
+  t.mock.method(User, 'findOne', filtro => ({ select: async () =>
+    filtro.clinicaId === CLINICA_A && filtro._id === alvo ? perfil : null }));
+  t.mock.method(User, 'findOneAndUpdate', (filtro, campos, opcoes) => {
+    assert.deepEqual(filtro, { _id: alvo, clinicaId: CLINICA_A });
+    assert.equal(opcoes.runValidators, true);
+    return { select: async () => Object.assign(perfil, campos) };
+  });
+  const corrigir = (cboTiss, headers = session()) => request(app, '/api/users/membros/' + alvo, {
+    method: 'PATCH', headers: { ...headers, origin: ORIGIN }, body: { cboTiss, conselhoProfissional: ' crefito ', conselhoUf: ' pe ', registroProf: '00123' }
+  });
+  assert.equal((await corrigir('000000')).status, 400);
+  assert.equal((await corrigir('223605', session({ csrf: false }))).status, 403);
+  assert.equal((await corrigir('223605')).status, 200);
+  assert.equal(perfil.cboTiss, '223605');
+  assert.equal(perfil.numeroRegistroProfissional, '00123');
+  assert.equal(perfil.conselhoProfissional, 'CREFITO');
+  assert.equal(perfil.conselhoUf, 'PE');
+  for (const [role, clinicaId, status] of [['fisioterapeuta', CLINICA_A, 403], ['administrador', CLINICA_B, 404]]) {
+    auth.mock.mockImplementation(() => ({ select: async () => ({ _id: ATOR, clinicaId, role, isActive: true, tokenVersion: 1 }) }));
+    assert.equal((await corrigir('225125')).status, status);
+  }
+  assert.equal(perfil.cboTiss, '223605');
+});
+
+test('contrato aceita dois executantes da agenda, inclusive administrador, e rejeita recepção, inativo e outra clínica', async t => {
+  prepararConfiguracao(t);
+  const equipe = ['medico', 'administrador', 'recepcionista', 'medico', 'medico'].map((role, i) => ({
+    _id: String(i + 81).padStart(24, '0'), name: 'Sintético ' + i, role, isActive: i !== 3,
+    clinicaId: i === 4 ? CLINICA_B : CLINICA_A
+  }));
+  t.mock.method(User, 'find', filtro => query(equipe.filter(doc => atende(doc, filtro))));
+  const app = makeApp();
+  const lista = await request(app, '/api/tiss/configuracao/profissionais-executantes');
+  assert.deepEqual(lista.body.data.map(p => p.id), equipe.slice(0, 2).map(p => p._id));
+  const criar = pessoas => gravar(app, CONTRATOS, { ...dadosContrato, regras: { ...dadosContrato.regras,
+    credenciamentosExecutantes: pessoas.map((doc, i) => ({ profissionalId: doc._id, codigoPrestador: '00000' + i }))
+  } });
+  for (const doc of equipe.slice(2)) assert.equal((await criar([doc])).status, 404);
+  const salvo = await criar(equipe.slice(0, 2));
+  assert.equal(salvo.status, 201);
+  assert.deepEqual(salvo.body.data.regras.credenciamentosExecutantes.map(p => p.profissionalId), lista.body.data.map(p => p.id));
+});
+
+test('configuração de honorários e credenciamento é específica do contrato e valida profissional e tarifa', async t => {
+  const { vinculos } = prepararConfiguracao(t);
+  const profissionalId = '000000000000000000000081';
+  const fora = '000000000000000000000082';
+  t.mock.method(User, 'find', filtro => query(filtro.clinicaId === CLINICA_A &&
+    (!filtro._id || filtro._id.$in.includes(profissionalId)) ? [{ _id: profissionalId, name: 'Executante sintético' }] : []));
+  const app = makeApp();
+  const url = '/api/tiss/configuracao/profissionais-executantes';
+  assert.deepEqual((await request(app, url)).body.data, [{ id: profissionalId, nome: 'Executante sintético' }]);
+  const criar = credenciamentosExecutantes => gravar(app, CONTRATOS, {
+    ...dadosContrato, regras: { ...dadosContrato.regras, credenciamentosExecutantes },
+    tarifas: dadosContrato.tarifas.map(tarifa => ({ ...tarifa, honorarios: 'equipe', grauPart: '12' }))
+  });
+  const credencial = { profissionalId, codigoPrestador: '001010', codigoTuss: CODIGO_TUSS, grauPart: '11' };
+  assert.equal((await criar([credencial, credencial])).status, 400);
+  assert.equal((await criar([{ ...credencial, profissionalId: fora }])).status, 404);
+  assert.equal((await criar([{ ...credencial, codigoTuss: '00999999' }])).body.code, 'TISS_CREDENCIAMENTO_SEM_TARIFA');
+  const resposta = await criar([credencial]);
+  assert.equal(resposta.status, 201);
+  assert.equal(resposta.body.data.tarifas[0].honorarios, 'equipe');
+  assert.equal(resposta.body.data.tarifas[0].grauPart, '12');
+  assert.deepEqual(resposta.body.data.regras.credenciamentosExecutantes, [credencial]);
+  t.mock.method(ConvenioOperadora, 'findOneAndUpdate', (filtro, alteracao, opcoes) => {
+    assert.ok(opcoes.session);
+    const link = vinculos.find(doc => atende(doc, filtro));
+    if (link) Object.assign(link, alteracao.$set);
+    return query(link);
+  });
+  const urlConvenio = '/api/tiss/convenios/' + CONVENIO_A + '/credenciamentos';
+  const operador = { profissionalId, codigoPrestador: '001111' };
+  const credenciar = (credenciamentos, headers = { ...session(), origin: ORIGIN }) =>
+    request(app, urlConvenio, { method: 'PUT', body: { credenciamentos }, headers });
+  assert.equal((await credenciar([operador], { ...session({ csrf: false }), origin: ORIGIN })).status, 403);
+  assert.equal((await credenciar([{ ...operador, grauPart: '11' }])).status, 400);
+  assert.equal((await credenciar([{ profissionalId, cpf: '11111111111' }])).status, 400);
+  assert.equal((await credenciar([{ profissionalId, cpf: '52998224726' }])).status, 400);
+  const porCpf = { profissionalId, cpf: '52998224725' };
+  assert.deepEqual((await credenciar([porCpf])).body.data, [porCpf]);
+  assert.deepEqual((await credenciar([operador])).body.data, [operador]);
+  assert.deepEqual((await request(app, urlConvenio)).body.data, [operador]);
+  User.findById.mock.mockImplementation(() => ({
+    select: async () => ({ _id: ATOR, clinicaId: CLINICA_B, isActive: true, tokenVersion: 1, role: 'administrador' })
+  }));
+  assert.deepEqual((await request(app, url)).body.data, []);
+  assert.equal((await request(app, urlConvenio)).status, 404);
+  assert.equal((await credenciar([])).status, 404);
+});
 
 test('configuração herda a flag e exige capacidade explícita, Origin e CSRF', { timeout: 4000 }, async t => {
   prepararConfiguracao(t, { capacidades: ['tiss.read'] });
@@ -599,14 +769,19 @@ test('contrato mantém vigência declarada, correção de mesmo início, histór
   const app = makeApp();
   const chave = CONTRATOS + '/SIM-C';
   const revisoes = chave + '/revisoes';
-  assert.equal((await gravar(app, CONTRATOS, { codigo: 'SIM-C', ...dadosContrato })).status, 201);
+  const modeloFaturamento = { regimeAtendimento: '02', solicitanteDoContrato: true };
+  assert.equal((await gravar(app, CONTRATOS, { codigo: 'SIM-C', ...dadosContrato,
+    regras: { ...dadosContrato.regras, modeloFaturamento } })).status, 201);
   vinculos.length = 0; // Revisões continuam disponíveis para contratos legados.
   const inicial = structuredClone(contratos[0]);
   const revisao = { ...dadosContrato, vigencia: { inicio: '2026-12-01', fim: '2026-12-31' }, expectedRevision: 1, requestId: solicitacao(21) };
-  assert.equal((await gravar(app, revisoes, revisao)).status, 201);
+  const publicada = await gravar(app, revisoes, revisao);
+  assert.equal(publicada.status, 201);
+  assert.deepEqual(publicada.body.data.regras.modeloFaturamento, modeloFaturamento);
   assert.equal((await gravar(app, revisoes, revisao)).status, 200);
   assert.equal((await gravar(app, revisoes, { ...revisao, requestId: solicitacao(22) })).status, 409);
-  const corrigida = { ...revisao, expectedRevision: 2, requestId: solicitacao(23), limiteGuias: 20 };
+  const corrigida = { ...revisao, expectedRevision: 2, requestId: solicitacao(23), limiteGuias: 20,
+    regras: { ...revisao.regras, modeloFaturamento: {} } };
   const corrida = await Promise.all([
     gravar(app, revisoes, corrigida),
     gravar(app, revisoes, { ...corrigida, requestId: solicitacao(24) })
@@ -615,6 +790,8 @@ test('contrato mantém vigência declarada, correção de mesmo início, histór
   assert.equal(contratos.length, 3);
   assert.deepEqual(contratos[0], inicial);
   const anterior = (await request(app, chave + '?versao=1')).body.data;
+  assert.deepEqual(anterior.regras.modeloFaturamento, modeloFaturamento);
+  assert.deepEqual((await request(app, chave + '?versao=3')).body.data.regras.modeloFaturamento, {});
   assert.deepEqual(anterior.vigenciaDeclarada, dadosContrato.vigencia);
   assert.deepEqual(anterior.vigenciaEfetiva, { inicio: '2026-11-01', fim: '2026-12-01' });
   assert.equal((await request(app, chave + '?versao=2')).body.data.vigenciaEfetiva, null);
@@ -959,12 +1136,18 @@ test('revisão da autorização preserva saldo consumido, origem histórica e ma
   const resposta = await editar(entrada);
   assert.equal(resposta.status, 200);
   assert.equal(resposta.body.data.solicitante.cbo, '223605');
+  assert.equal(resposta.body.data.solicitante.origemCbo, 'ajuste_autorizacao');
   assert.equal(resposta.body.data.contagem.disponiveis, 9);
   assert.equal(resposta.body.data.contagem.faturadas, 1);
   assert.equal((await editar(entrada)).status, 200);
   assert.equal((await editar({ ...entrada, requestId: solicitacao(74) })).status, 409);
   assert.equal(doc.revisoesCadastro.length, 1);
   assert.equal(JSON.stringify({ eventos: doc.eventos, emissoes: doc.emissoes, solicitante: doc.solicitante }), anteriores);
+  const outraRevisao = { ...entrada, expectedRevision: doc.revisao, requestId: solicitacao(75) };
+  assert.equal((await editar({ ...outraRevisao, ajusteSolicitante: { cbo: '' } })).status, 400);
+  const semCboNovo = await editar({ ...outraRevisao, ajusteSolicitante: {} });
+  assert.equal(semCboNovo.status, 200);
+  assert.equal(semCboNovo.body.data.solicitante.cbo, '223605');
   User.findById.mock.mockImplementation(() => ({ select: async () => ({ _id: ATOR, clinicaId: CLINICA_B, isActive: true, tokenVersion: 1 }) }));
   assert.equal((await editar(entrada)).status, 404);
 });
@@ -1024,12 +1207,35 @@ test('solicitantes externos são reutilizados por conselho, UF e registro soment
   assert.equal(vinculada.body.data.solicitanteId, null);
   assert.equal(vinculada.body.data.solicitanteNome, dados.nome);
   assert.equal(docs[0].solicitante.registro, '00123');
+  const consultar = async id => (await request(app, AUTORIZACOES + '/' + id)).body.data.solicitante;
+  const original = await consultar(vinculada.body.data.id);
+  assert.equal(original.cbo, '225125');
+  assert.equal(original.cboDescricao, 'Médico clínico');
+  assert.equal(original.origemCbo, 'snapshot_autorizacao');
 
   const parcial = await gravar(app, url, { dados: { nome: 'Outro solicitante sintético' }, requestId: solicitacao(63) });
   assert.equal(parcial.status, 201);
   assert.equal((await gravar(app, AUTORIZACOES, { ...externo, solicitanteExternoId: parcial.body.data.id,
     numeroGuia: 'EXTERNA-2', requestId: solicitacao(64) })).status, 201);
   assert.deepEqual(docs[1].solicitante, { nome: 'Outro solicitante sintético' });
+  const comAjuste = await gravar(app, AUTORIZACOES, { ...externo, numeroGuia: 'EXTERNA-3',
+    requestId: solicitacao(66), cboSolicitante: '225142' });
+  assert.equal(comAjuste.status, 201);
+  assert.equal(docs[2].solicitante.cbo, '225125');
+  assert.equal(docs[2].ajusteSolicitante.cbo, '225142');
+  assert.equal((await consultar(comAjuste.body.data.id)).origemCbo, 'ajuste_autorizacao');
+  assert.equal(externos[0].dados.cbo, '225125');
+  assert.equal((await gravar(app, AUTORIZACOES, { ...externo, cboSolicitante: '999999' })).status, 400);
+  const excecao = { ...externo, solicitanteExternoId: parcial.body.data.id, numeroGuia: 'EXTERNA-4',
+    requestId: solicitacao(67), motivoCboDesconhecido: 'CBO não obtido após contato com o solicitante.' };
+  const semTentativa = await gravar(app, AUTORIZACOES, excecao);
+  assert.equal(semTentativa.status, 422);
+  assert.equal(semTentativa.body.code, 'TISS_CBO_EXCECAO_INCOMPATIVEL');
+  const justificada = await gravar(app, AUTORIZACOES, { ...excecao, tentativaObterCboConfirmada: true });
+  assert.equal(justificada.status, 201);
+  const detalheExcecao = (await request(app, AUTORIZACOES + '/' + justificada.body.data.id)).body.data;
+  assert.equal(detalheExcecao.motivoCboDesconhecido, excecao.motivoCboDesconhecido);
+  assert.equal(detalheExcecao.solicitante.cbo, undefined);
 
   User.findById.mock.mockImplementation(() => ({
     select: async () => ({ _id: ATOR, clinicaId: CLINICA_B, isActive: true, tokenVersion: 1, role: 'administrador' })
@@ -1039,6 +1245,19 @@ test('solicitantes externos são reutilizados por conselho, UF e registro soment
   const outraClinica = await gravar(app, url, { dados, requestId: solicitacao(61) });
   assert.equal(outraClinica.status, 201);
   assert.notEqual(outraClinica.body.data.id, resposta.body.data.id);
+});
+
+test('cadastro de autorização interna aceita CBO da tabela 24 sem alterar a credencial do membro', async t => {
+  const { docs, solicitante } = prepararAutorizacoes(t);
+  solicitante.mock.mockImplementation(() => query({ _id: SOLICITANTE, cboTiss: '223605' }));
+  const app = makeApp();
+  const criada = await gravar(app, AUTORIZACOES, { ...autorizacao, cboSolicitante: '225125' });
+  assert.equal(criada.status, 201);
+  assert.equal(docs[0].solicitante.cbo, '223605');
+  const detalhe = (await request(app, AUTORIZACOES + '/' + criada.body.data.id)).body.data.solicitante;
+  assert.equal(detalhe.cbo, '225125');
+  assert.equal(detalhe.cboDescricao, 'Médico clínico');
+  assert.equal(detalhe.origemCbo, 'ajuste_autorizacao');
 });
 
 test('busca TUSS 24 encontra ocupação por código e nome sem oferecer o CBO excepcional', async t => {
@@ -1055,7 +1274,10 @@ test('senha da autorização é cifrada, autenticada pelo escopo e excluída das
   const { docs } = prepararAutorizacoes(t);
   const app = makeApp();
   const senha = ' SENHA-SIM-001 ';
-  const entrada = { ...autorizacao, senha };
+  const solicitacaoOriginal = { guiaPrincipal: '001234', tipoIdent: '03', validadeSenha: '2026-11-23' };
+  const entrada = { ...autorizacao, senha, solicitacaoOriginal };
+  assert.equal((await gravar(app, AUTORIZACOES, { ...autorizacao, solicitacaoOriginal })).status, 422);
+  assert.equal((await gravar(app, AUTORIZACOES, { ...entrada, solicitacaoOriginal: { tipoIdent: '00' } })).status, 400);
   delete process.env.TISS_AUTORIZACAO_KEY;
   t.after(() => { delete process.env.TISS_AUTORIZACAO_KEY; });
   assert.equal((await gravar(app, AUTORIZACOES, entrada)).body.code, 'TISS_CHAVE_AUTORIZACAO_INDISPONIVEL');
@@ -1076,6 +1298,7 @@ test('senha da autorização é cifrada, autenticada pelo escopo e excluída das
   assert.equal(repetida.status, 200);
   assert.deepEqual(repetida.body, criada.body);
   const detalhe = await request(app, AUTORIZACOES + '/' + criada.body.data.id);
+  assert.deepEqual(detalhe.body.data.solicitacaoOriginal, solicitacaoOriginal);
   assert.equal(JSON.stringify(detalhe.body).includes(valor), false);
   assert.equal(JSON.stringify(detalhe.body).includes(docs[0].auditoria.hash), false);
 });

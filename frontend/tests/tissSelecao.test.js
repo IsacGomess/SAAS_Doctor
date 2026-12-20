@@ -1,6 +1,31 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { criarSelecao, filtrarFila, filtrosVazios, removerSessoes, selecionarSessoes } from '../src/features/tiss/selecaoTiss.js';
+import { descreverPendencia, revalidarCredenciais, dadosDaConferencia, lerDadosDaSolicitacao, criarSelecao, filtrarFila, filtrosVazios, removerSessoes, selecionarSessoes } from '../src/features/tiss/selecaoTiss.js';
+
+test('cadastro e revisão preservam dados individuais da autorização sem derivar campos ausentes', () => {
+  const campos = new FormData();
+  campos.set('guia', 'OPERADORA');
+  campos.set('fim', '2026-11-30');
+  assert.deepEqual(lerDadosDaSolicitacao(campos), {});
+  campos.set('guiaPrincipal', ' 00123 ');
+  campos.set('validadeSenha', '2026-11-25');
+  campos.set('tipoIdent', '03');
+  assert.deepEqual(lerDadosDaSolicitacao(campos).solicitacaoOriginal,
+    { guiaPrincipal: '00123', validadeSenha: '2026-11-25', tipoIdent: '03' });
+});
+
+test('conferência acompanha a prévia sem gravar os padrões como alterações individuais', () => {
+  const locais = { seriado: false, regimeAtendimento: '', tipoAtendimento: '23' };
+  const modelo = { campos: { seriado: { valor: true }, regimeAtendimento: { valor: '01' },
+    tipoAtendimento: { valor: '03' }, caraterAtendimento: { valor: '1' } } };
+  assert.deepEqual(dadosDaConferencia([], locais, {}), { seriado: false, tipoAtendimento: '23' });
+  assert.deepEqual(dadosDaConferencia([modelo], locais, { atendimentoRN: 'N' }),
+    { seriado: false, regimeAtendimento: '01', tipoAtendimento: '23', caraterAtendimento: '1', atendimentoRN: 'N' });
+  assert.equal(locais.regimeAtendimento, '');
+  const outro = { campos: { ...modelo.campos, regimeAtendimento: { valor: '02' } } };
+  assert.equal(dadosDaConferencia([modelo, outro], {}, {}).regimeAtendimento, undefined);
+  assert.equal(dadosDaConferencia([outro], {}, {}).regimeAtendimento, '02');
+});
 
 function grupo(id, sessoes) {
   return { id, solicitanteId: 'solicitante', operadoraId: 'plano', pacienteNome: 'Luísa Sintética', numeroGuia: '001',
@@ -39,4 +64,27 @@ test('payload envia somente as sessões escolhidas e seus complementos', () => {
     x: { tecnicaUtilizada: '1' }, y: { tecnicaUtilizada: '2' }
   } } }), [{ autorizacaoId: 'a', sessoesIds: ['y'], dados: { atendimentoRN: 'N' },
     linhas: [{ sessaoId: 'y', tecnicaUtilizada: '2' }] }]);
+});
+
+test('corrigir profissional revalida as guias afetadas sem perder marcações ou dados individuais', () => {
+  const guias = ['a', 'b', 'c', 'd'].map(id => ({ id, sessoes: [{ id, executanteId: id === 'a' ? 'p' : 'outro' }] }));
+  guias[1].solicitanteId = 'p';
+  const selecao = new Map([['b', new Set(['b'])], ['c', new Set(['c'])]]);
+  const conferidas = new Map([['d', [{ profissionalId: 'p' }]]]);
+  const { revisar } = revalidarCredenciais(guias, guias[0], selecao, conferidas, 'p');
+  assert.deepEqual([...revisar.keys()], ['a', 'b', 'd']);
+  assert.deepEqual([...selecao.keys()], ['b', 'c']);
+  const valores = { b: { dados: { seriado: false }, linhas: { b: { horaInicial: '10:00:00' } } } };
+  const entrada = criarSelecao(revisar, valores)[1];
+  assert.equal(entrada.dados.seriado, false);
+  assert.equal(entrada.linhas[0].horaInicial, '10:00:00');
+});
+
+test('limite da remessa identifica revisão, tamanho, teto e local de correção', () => {
+  const item = { codigoContrato: 'SIM', contratoVersao: 2, arquivoBytes: 12500, limiteBytes: 100, formato: 'xml' };
+  const mensagem = () => descreverPendencia('TISS_GUIA_EXCEDE_LIMITE_ARQUIVO', 'limiteArquivoBytes', item);
+  assert.match(mensagem(), /SIM .*revisão 2.*XML de 12\.500 bytes.*100 bytes.*Emissão e regras adicionais/);
+  item.limiteDoSistema = true;
+  assert.match(mensagem(), /teto do sistema/);
+  assert.doesNotMatch(mensagem(), /em branco/);
 });

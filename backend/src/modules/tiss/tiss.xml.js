@@ -41,9 +41,11 @@ function contratado(campo, codigo) {
   return [campo, [['codigoPrestadorNaOperadora', codigo]]];
 }
 
-function equipe({ grauPart, codigoPrestador, nome, conselho, numeroConselho, uf, cbo }) {
+function equipe({ grauPart, codigoPrestador, cpf, nome, conselho, numeroConselho, uf, cbo }) {
   return ['equipeSadt', [
-    ['grauPart', grauPart], contratado('codProfissional', codigoPrestador), ['nomeProf', nome],
+    ['grauPart', grauPart],
+    cpf ? ['codProfissional', [['cpfContratado', cpf]]] : contratado('codProfissional', codigoPrestador),
+    ['nomeProf', nome],
     ['conselho', conselho], ['numeroConselhoProfissional', numeroConselho], ['UF', uf], ['CBOS', cbo]
   ]];
 }
@@ -64,14 +66,14 @@ function guiaSadt(guia, registroAns) {
   const { autorizacao, solicitante, contexto } = guia;
   const valor = decimal(guia.totalCentavos);
   return ['guiaSP-SADT', [
-    ['cabecalhoGuia', [['registroANS', registroAns], ['numeroGuiaPrestador', guia.numero]]],
-    ['guiaPrincipal', contexto.guiaPrincipal],
+    ['cabecalhoGuia', [['registroANS', registroAns], ['numeroGuiaPrestador', guia.numero],
+      ['guiaPrincipal', contexto.guiaPrincipal]]],
     ['dadosAutorizacao', autorizacao && [
       ['numeroGuiaOperadora', contexto.omitirNumeroGuiaOperadora ? undefined : autorizacao.numeroGuia], ['dataAutorizacao', autorizacao.data],
       ['senha', autorizacao.senha], ['dataValidadeSenha', autorizacao.validadeSenha],
       ['ausenciaCodValidacao', contexto.ausenciaCodValidacao], ['codValidacao', contexto.codValidacao]
     ]],
-    ['dadosBeneficiario', [['numeroCarteira', guia.carteira], ['atendimentoRN', contexto.atendimentoRN]]],
+    ['dadosBeneficiario', [['numeroCarteira', guia.carteira], ['atendimentoRN', contexto.atendimentoRN], ['tipoIdent', contexto.tipoIdent]]],
     ['dadosSolicitante', [
       contratado('contratadoSolicitante', solicitante.codigoPrestador), ['nomeContratadoSolicitante', solicitante.nomeContratado],
       ['profissionalSolicitante', [

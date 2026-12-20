@@ -46,7 +46,7 @@ exports.listProfessionals = async (req, res) => {
     const filtro = equipe
         ? { clinicaId: req.clinicaId, isActive: true, role: { $ne: 'recepcionista' } }
         : { _id: req.userId, isActive: true, role: { $ne: 'recepcionista' } };
-    const profissionais = await User.find(filtro).select('name role').sort({ name: 1 }).lean();
+    const profissionais = await User.find(filtro).select('name role cboTiss').sort({ name: 1 }).lean();
     res.set('Cache-Control', 'private, no-store');
     return res.json({ success: true, profissionais });
 };

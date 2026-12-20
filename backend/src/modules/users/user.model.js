@@ -1,3 +1,4 @@
+const { cboProfissional } = require('./user.credenciais.js');
 const mongoose = require('mongoose');
 const bcrypt = require('bcrypt');
 const { horariosTrabalhoSchema } = require('./user.horarios.js');
@@ -17,7 +18,7 @@ const userSchema = new mongoose.Schema({
     conselhoProfissional: { type: String, default: null },
     conselhoUf: { type: String, default: null },
     numeroRegistroProfissional: { type: String, default: null },
-    cboTiss: { type: String, match: /^\d{6}$/, default: null },
+    cboTiss: { type: String, trim: true, validate: valor => valor == null || cboProfissional.safeParse(valor).success, default: null },
     horariosTrabalho: {
         type: [faixaTrabalhoSchema],
         default: undefined,

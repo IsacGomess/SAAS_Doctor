@@ -21,7 +21,8 @@ const {
   OperadoraTiss, ConcessaoTiss, ConvenioOperadora, EntidadeFaturadoraTiss, UnidadeExecutanteTiss,
   ContratoTissVersao, CoberturaPacienteTiss, CatalogoTussTiss, TermoTussTiss
 } = require('../src/modules/tiss/tiss.models.js');
-const { criarCadastro, salvarContrato, salvarCobertura, consultarContrato, consultarTermo } = require('../src/modules/tiss/tiss.config.service.js');
+const { criarCadastro, salvarContrato, salvarCobertura, consultarContrato, consultarTermo,
+  salvarModeloFaturamento, consultarModeloGlobal, salvarCredenciamentosConvenio } = require('../src/modules/tiss/tiss.config.service.js');
 const { verificarIndicesUnicos } = require('../src/modules/tiss/tiss.service.js');
 const { EmissaoTiss, SequenciaEmissaoTiss, GuardaEmissaoTiss } = require('../src/modules/tiss/tiss.emissao.model.js');
 const { preverEmissao, fecharEmissao, baixarLote } = require('../src/modules/tiss/tiss.emissao.service.js');
@@ -379,6 +380,113 @@ test('MongoDB descartável impõe unicidade por clínica e preserva cadastros le
         assert.equal(saldo.contagem.disponiveis, 10);
         assert.equal(await ExecucaoAssistencial.countDocuments({ clinicaId, agendamentoId: agenda._id }), 0);
       }
+    });
+
+    async function autorizarParaAgenda(codigoContrato, dadosCobertura, numero, quantidade) {
+      return (await criarAutorizacao(a, {
+        pacienteId: dadosCobertura.pacienteId, solicitanteId: a.usuarioId, codigoCobertura: dadosCobertura.codigo, codigoContrato,
+        numeroGuia: 'TESTE-' + numero, dataAutorizacao: '2026-11-01', vigencia: { inicio: '2026-11-01', fim: '2026-11-27' },
+        contratadoSolicitante: { proprio: true }, solicitacaoOriginal: {
+          dataSolicitacao: '2026-11-01', indicacaoClinica: 'Indicação sintética documentada', atendimentoRN: 'N', indicacaoAcidente: '9'
+        },
+        procedimentos: [{ codigoTuss: termoTuss.codigo, quantidadeAutorizada: quantidade }], requestId: pedido(numero)
+      })).dados.id;
+    }
+
+    async function confirmarNaAgenda({ pacienteId, codigo }, autorizacaoId, idExecutante, indice) {
+      const agenda = await Appointment.create({
+        patientId: pacienteId, profissionalId: idExecutante, clinicaId,
+        appointmentDate: new Date(Date.UTC(2026, 10, 27, 13, indice * 2)), durationMinutes: 2, status: 'confirmado',
+        convenio: { codigoCobertura: codigo, codigoTuss: termoTuss.codigo, autorizacaoId }
+      });
+      const resultado = await atualizarRealizacao({ _id: agenda._id, clinicaId },
+        { id: idExecutante, role: 'fisioterapeuta', registroProf: '00001' });
+      assert.deepEqual(resultado.pendencias, []);
+    }
+
+    const modelo = { tipoAtendimento: '03', regimeAtendimento: '01', caraterAtendimento: '1' };
+    await t.test('dez sessões da agenda reutilizam credenciamentos e recuperam o CBO corrigido sem intervenção na guia', async t => {
+      process.env.TISS_ENABLED = 'true';
+      t.after(() => { delete process.env.TISS_ENABLED; });
+      const segundo = new mongoose.Types.ObjectId();
+      await User.collection.insertOne({ _id: segundo, clinicaId: new mongoose.Types.ObjectId(clinicaId),
+        role: 'fisioterapeuta', isActive: true, name: 'Segundo executante sintético', email: 'executante-2@med1-fixture.invalid',
+        conselhoProfissional: 'CREFITO', conselhoUf: 'PE', numeroRegistroProfissional: '00002', cboTiss: '000000' });
+      await User.updateOne({ _id: a.usuarioId, clinicaId }, { $set: { cboTiss: '223605' } });
+      const contratoHonorarios = {
+        ...vinculo, codigo: 'SIM-HONORARIOS', requestId: pedido(110),
+        tarifas: [{ ...vinculo.tarifas[0], honorarios: 'individual', grauPart: '12' }],
+        regras: { ...vinculo.regras, credenciamentosExecutantes: [
+          // Papéis declarados na fixture, nunca inferidos do CBO.
+          { profissionalId: a.usuarioId, codigoPrestador: '001010', codigoTuss: termoTuss.codigo, grauPart: '11' }
+        ] }
+      };
+      await salvarContrato(a, contratoHonorarios);
+      const convenioId = String(convenioLocal._id);
+      await salvarCredenciamentosConvenio(clinicaId, convenioId, [{ profissionalId: String(segundo), codigoPrestador: '002020' }]);
+      const coberturaHonorarios = { ...coberturaEntrada, convenioId,
+        codigo: 'SIM-COB-HONOR', codigoContrato: contratoHonorarios.codigo, requestId: pedido(111) };
+      await salvarCobertura(a, coberturaHonorarios);
+      assert.deepEqual(await salvarModeloFaturamento(clinicaId, { valores: modelo }), modelo);
+      assert.deepEqual(await consultarModeloGlobal(clinicaId), modelo);
+      assert.deepEqual(await consultarModeloGlobal(b.clinicaId), {});
+      const autorizacaoId = await autorizarParaAgenda(contratoHonorarios.codigo, coberturaHonorarios, 112, 10);
+      for (let i = 0; i < 10; i++) await confirmarNaAgenda(coberturaHonorarios, autorizacaoId, i < 5 ? a.usuarioId : String(segundo), i);
+      const selecao = [{ autorizacaoId, dados: {} }];
+      const incompleta = await preverEmissao(a, selecao, agora);
+      assert.deepEqual(incompleta.pendencias.map(p => [p.code, p.profissionalId]), [
+        ['TISS_CBO_EXECUTANTE_INCOMPATIVEL', String(segundo)]
+      ]);
+      await User.updateOne({ _id: segundo, clinicaId }, { $set: { cboTiss: '223605' } });
+      const previa = await preverEmissao(a, selecao, agora);
+      assert.equal(previa.valida, true, JSON.stringify(previa.pendencias));
+      await salvarModeloFaturamento(clinicaId, { valores: { ...modelo, regimeAtendimento: '02' } });
+      await assert.rejects(fecharEmissao(a, { selecao, previewToken: previa.previewToken, requestId: pedido(113) }, agora),
+        { code: 'TISS_PREVIA_DESATUALIZADA' });
+      const atual = await preverEmissao(a, selecao, agora);
+      const emissao = await fecharEmissao(a, { selecao, previewToken: atual.previewToken, requestId: pedido(114) }, agora);
+      const [lote] = emissao.dados.lotes;
+      const xml = await baixarLote(clinicaId, emissao.dados.id, lote.numero);
+      assert.equal(lote.quantidadeGuias, 1);
+      assert.equal(sha256(xml.bytes), lote.arquivoSha256);
+      for (const grau of ['11', '12']) {
+        assert.equal(xml.bytes.toString('latin1').split(`<ans:grauPart>${grau}</ans:grauPart>`).length - 1, 5);
+      }
+      for (const codigo of ['001010', '002020']) {
+        assert.equal(xml.bytes.toString('latin1').split(`<ans:codigoPrestadorNaOperadora>${codigo}</ans:codigoPrestadorNaOperadora>`).length - 1, 5);
+      }
+      await assert.rejects(baixarLote(b.clinicaId, emissao.dados.id, lote.numero), { status: 404 });
+    });
+
+    await t.test('mede a preparação e o fechamento de 50 guias sem complementos manuais', {
+      skip: process.env.TISS_TEST_LOTE_50 !== '1' && 'Opte pela medição com TISS_TEST_LOTE_50=1.'
+    }, async t => {
+      process.env.TISS_ENABLED = 'true';
+      t.after(() => { delete process.env.TISS_ENABLED; });
+      await salvarModeloFaturamento(clinicaId, { valores: modelo });
+      const selecao = [];
+      for (let i = 0; i < 50; i++) {
+        const paciente = await Patient.create({ clinicaId, name: 'Paciente sintético de carga ' + i,
+          cpf: String(1000 + i).padStart(11, '0') });
+        const dadosCobertura = { ...coberturaEntrada, pacienteId: String(paciente._id),
+          carteira: 'BENCH-' + i, requestId: pedido(1000 + i) };
+        await salvarCobertura(a, dadosCobertura);
+        const autorizacaoId = await autorizarParaAgenda(vinculo.codigo, dadosCobertura, 2000 + i, 1);
+        await confirmarNaAgenda(dadosCobertura, autorizacaoId, a.usuarioId, i);
+        selecao.push({ autorizacaoId, dados: {} });
+      }
+      const inicio = performance.now();
+      const previa = await preverEmissao(a, selecao, agora);
+      const aposPrevia = performance.now();
+      assert.equal(previa.valida, true, JSON.stringify(previa.pendencias));
+      assert.equal(previa.guias.length, 50);
+      const emitida = await fecharEmissao(a, { selecao, previewToken: previa.previewToken, requestId: pedido(3000) }, agora);
+      const aposFechamento = performance.now();
+      assert.equal(emitida.dados.lotes.reduce((total, lote) => total + lote.quantidadeGuias, 0), 50);
+      for (const lote of emitida.dados.lotes) {
+        assert.equal(sha256((await baixarLote(clinicaId, emitida.dados.id, lote.numero)).bytes), lote.arquivoSha256);
+      }
+      t.diagnostic(`50 guias · prévia ${(aposPrevia - inicio).toFixed(1)} ms · fechamento ${(aposFechamento - aposPrevia).toFixed(1)} ms · 0 complementos manuais na conferência`);
     });
   });
 });

@@ -21,6 +21,13 @@ export const fecharLotes = entrada => dados(api.post(base + '/lotes', entrada));
 export const consultarCadastro = (caminho, cursor, signal, filtro) => listar(caminho, { limite: 25, cursor, ...filtro }, signal);
 export const consultarOperadoras = (q, cursor, signal) => listar('/operadoras', { q: q || undefined, cursor, limite: 25 }, signal);
 export const consultarVinculos = signal => listarTodas('/convenios/vinculos', {}, signal);
+export const consultarModeloGlobal = signal => listar('/modelos-faturamento', undefined, signal);
+export const consultarProfissionaisCredenciamento = signal => listar('/configuracao/profissionais-executantes', undefined, signal);
+const caminhoCredenciamentos = id => '/convenios/' + encodeURIComponent(id) + '/credenciamentos';
+export const consultarCredenciamentosConvenio = (id, signal) => listar(caminhoCredenciamentos(id), undefined, signal);
+export const salvarCredenciamentosConvenio = (id, credenciamentos) =>
+  dados(api.put(base + caminhoCredenciamentos(id), { credenciamentos }));
+export const salvarModeloFaturamento = entrada => dados(api.patch(base + '/modelos-faturamento', entrada));
 export const consultarConveniosClinica = async signal => (await api.get('/api/convenios/list', { signal })).data.convenios;
 export const consultarClinicaCadastro = async signal => (await api.get('/api/clinics/me', { signal })).data.clinica;
 export const criarConvenioClinica = async nome => (await api.post('/api/convenios/create', { nome })).data.convenio;
@@ -98,4 +105,8 @@ export async function erroDownload(erro) {
 
 export const consultarSolicitantesExternos = (q, signal) => consultarCadastro('/autorizacoes/solicitantes-externos', undefined, signal, { q: q || undefined });
 export const completarSolicitanteExterno = (id, entrada) => dados(api.patch(base + '/autorizacoes/solicitantes-externos/' + id, entrada));
+export async function buscarOcupacao(q, data, signal) {
+  return (await api.get('/api/users/cbo', { params: { q, data }, signal })).data;
+}
+
 export const pesquisarCbos = (q, data, signal) => listar('/autorizacoes/cbo', { q, data }, signal);
