@@ -3,12 +3,24 @@ const { ZodError } = require('zod');
 const User = require('./user.model.js');
 const bcrypt = require('bcrypt');
 const { generateCsrfToken } = require('../../middlewares/csrf.js');
-const { registerSchema, loginSchema, addMembroSchema, addMembroSchemaWithRegistro, membroIdParamSchema,forgotPasswordSchema,resetPasswordSchema, updateMeSchema} = require('./user.validator.js');
+const { registerSchema, loginSchema, addMembroSchema, addMembroSchemaWithRegistro, membroIdParamSchema,forgotPasswordSchema,resetPasswordSchema, updateMeSchema, updateMembroSchema } = require('./user.validator.js');
+const { atualizarRegistro } = require('./user.credenciais.js');
 const crypto = require('crypto');
 const { Resend } = require('resend');
 const BillingService = require('../billing/billing.service.js');
 const resend = new Resend(process.env.RESEND_API_KEY);
 const PROFESSIONAL_ROLES = ['medico', 'enfermeiro', 'fisioterapeuta', 'nutricionista', 'esteticista', 'dentista', 'nutrologo'];
+const DADOS_PROFISSIONAIS = 'registroProf conselhoProfissional conselhoUf numeroRegistroProfissional cboTiss horariosTrabalho';
+const PERFIL = '_id name role clinicaId profissao valorParticularPadrao ' + DADOS_PROFISSIONAIS;
+const MEMBRO = '_id name email role clinicaId ' + DADOS_PROFISSIONAIS;
+
+function alteracoesDoPerfil(entrada) {
+    const { registroProf, numeroRegistroProfissional, ...campos } = entrada;
+    for (const nome of ['profissao', 'conselhoProfissional', 'conselhoUf']) {
+        if (campos[nome] === '') campos[nome] = null;
+    }
+    return { ...campos, ...atualizarRegistro(entrada) };
+}
 
 
 exports.refresh = async (req, res) => {
@@ -129,7 +141,7 @@ exports.register = async (req, res) => {
             name,
             email,
             password,
-            registroProf,
+            ...atualizarRegistro({ registroProf }),
         });
 
         return res.status(201).json({ success: true, message: 'Registrado com sucesso/registered successfully', name: newDoctor.name });
@@ -254,7 +266,7 @@ exports.addMembro = async (req, res) => {
             email,
             password,
             role,
-            registroProf: registroProf || null,
+            ...atualizarRegistro({ registroProf }),
             clinicaId: req.clinicaId,
             isActive: true
         });
@@ -336,7 +348,7 @@ exports.getMembros = async (req, res) => {
         const membros = await User.find({
         clinicaId: req.clinicaId
 })      .select(
-            '_id name email registroProf specialty phone role isActive clinicaId createdAt'
+            MEMBRO + ' specialty phone isActive createdAt'
 )
         .sort({ createdAt: -1 });
 
@@ -355,7 +367,7 @@ exports.getMembros = async (req, res) => {
 
 exports.me = async (req, res) => {
     try {
-        const user = await User.findById(req.userId).select('_id name registroProf role clinicaId profissao conselhoProfissional conselhoUf numeroRegistroProfissional valorParticularPadrao');
+        const user = await User.findById(req.userId).select(PERFIL);
         if (!user) return res.status(404).json({ success: false, message: 'Usuário não encontrado' });
         return res.status(200).json({ success: true, user });
     } catch (error) {
@@ -368,15 +380,14 @@ exports.updateMe = async (req, res) => {
         const parsed = updateMeSchema.parse(req.body);
         if (!req.userId) return res.status(401).json({ success: false, message: 'Usuário não autenticado' });
 
-        const updates = {};
-        if (Object.prototype.hasOwnProperty.call(parsed, 'registroProf')) updates.registroProf = parsed.registroProf || null;
-        if (Object.prototype.hasOwnProperty.call(parsed, 'profissao')) updates.profissao = parsed.profissao || null;
-        if (Object.prototype.hasOwnProperty.call(parsed, 'conselhoProfissional')) updates.conselhoProfissional = parsed.conselhoProfissional || null;
-        if (Object.prototype.hasOwnProperty.call(parsed, 'conselhoUf')) updates.conselhoUf = parsed.conselhoUf || null;
-        if (Object.prototype.hasOwnProperty.call(parsed, 'numeroRegistroProfissional')) updates.numeroRegistroProfissional = parsed.numeroRegistroProfissional || null;
-        if (Object.prototype.hasOwnProperty.call(parsed, 'valorParticularPadrao')) updates.valorParticularPadrao = parsed.valorParticularPadrao;
-
-        const updated = await User.findByIdAndUpdate(req.userId, updates, { new: true }).select('_id name registroProf role clinicaId profissao conselhoProfissional conselhoUf numeroRegistroProfissional valorParticularPadrao');
+        if (parsed.horariosTrabalho && req.user.role === 'recepcionista') {
+            return res.status(403).json({ success: false, message: 'A jornada está disponível para profissionais de atendimento.' });
+        }
+        const filtro = { _id: req.userId, clinicaId: req.clinicaId || null, isActive: true };
+        const updated = await User.findOneAndUpdate(filtro, alteracoesDoPerfil(parsed), {
+            returnDocument: 'after', runValidators: true
+        }).select(PERFIL);
+        if (!updated) return res.status(404).json({ success: false, message: 'Usuário não encontrado' });
         return res.status(200).json({ success: true, user: updated });
     } catch (error) {
         if (error instanceof ZodError) {
@@ -386,8 +397,7 @@ exports.updateMe = async (req, res) => {
                 errors: error.flatten().fieldErrors
             });
         }
-        console.error('Erro updateMe:', error);
-        return res.status(500).json({ success: false, message: 'Erro ao atualizar usuário', error: error.message });
+        return res.status(500).json({ success: false, message: 'Erro ao atualizar usuário.' });
     }
 };
 
@@ -482,39 +492,37 @@ exports.deleteMembro = async (req, res) => {
 exports.updateMembro = async (req, res) => {
     try {
         const { membroId } = membroIdParamSchema.parse(req.params);
-        const { email, registroProf, name } = req.body;
+        const entrada = updateMembroSchema.parse(req.body);
 
         if (!req.clinicaId) {
             return res.status(403).json({ success: false, message: 'Usuário sem clínica associada/User has no clinic associated' });
         }
 
-        const currentUser = await User.findById(req.userId);
-        if (!currentUser || currentUser.role !== 'administrador') {
+        if (req.user.role !== 'administrador') {
             return res.status(403).json({ success: false, message: 'Apenas administradores podem editar membros/Only administrators can edit members' });
         }
 
-        const membro = await User.findById(membroId);
+        const filtro = { _id: membroId, clinicaId: req.clinicaId };
+        const membro = await User.findOne(filtro).select('role');
         if (!membro) return res.status(404).json({ success: false, message: 'Membro não encontrado' });
-
-        if (membro.clinicaId.toString() !== req.clinicaId.toString()) {
-            return res.status(403).json({ success: false, message: 'Você não pode editar membros de outras clínicas/You cannot edit members from other clinics' });
+        if (entrada.horariosTrabalho && membro.role === 'recepcionista') {
+            return res.status(403).json({ success: false, message: 'A jornada está disponível para profissionais de atendimento.' });
         }
 
-        // Prevent removing admin role or changing clinicaId via this endpoint
-        const updates = {};
-        if (typeof email === 'string') updates.email = email;
-        if (typeof registroProf === 'string') updates.registroProf = registroProf || null;
-        if (typeof name === 'string') updates.name = name;
-
-        const updated = await User.findByIdAndUpdate(membroId, updates, { new: true }).select('_id name email registroProf role clinicaId');
+        const updated = await User.findOneAndUpdate(filtro, alteracoesDoPerfil(entrada), {
+            returnDocument: 'after', runValidators: true
+        }).select(MEMBRO);
+        if (!updated) return res.status(404).json({ success: false, message: 'Membro não encontrado' });
 
         return res.status(200).json({ success: true, message: 'Membro atualizado com sucesso', membro: updated });
     } catch (error) {
         if (error instanceof ZodError) {
-            return res.status(400).json({ success: false, message: 'ID inválido', errors: error.flatten().fieldErrors });
+            return res.status(400).json({ success: false, message: 'Dados inválidos para atualização do membro.', errors: error.flatten().fieldErrors });
         }
-        console.error('Erro updateMembro:', error);
-        return res.status(500).json({ success: false, message: 'Erro ao atualizar membro', error: error.message });
+        if (error?.code === 11000) {
+            return res.status(409).json({ success: false, message: 'Este e-mail já está em uso.' });
+        }
+        return res.status(500).json({ success: false, message: 'Erro ao atualizar membro.' });
     }
 };
 

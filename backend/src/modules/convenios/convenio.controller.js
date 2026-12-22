@@ -80,7 +80,7 @@ exports.toggleConvenioStatus = async (req, res) => {
             });
         }
 
-        const convenio = await ConvenioService.findById(convenioId);
+        const convenio = await ConvenioService.findById(convenioId, req.clinicaId);
         
         if (!convenio) {
             return res.status(404).json({ 
@@ -89,18 +89,17 @@ exports.toggleConvenioStatus = async (req, res) => {
             });
         }
 
-        // Verifica se o convênio pertence à clínica do usuário
-        if (convenio.clinicaId.toString() !== req.clinicaId.toString()) {
-            return res.status(403).json({ 
-                success: false, 
-                message: 'Acesso negado. Convenio não pertence a sua clínica' 
-            });
-        }
-
         const updatedConvenio = await ConvenioService.updateStatus(
             convenioId, 
+            req.clinicaId,
             !convenio.ativo
         );
+        if (!updatedConvenio) {
+            return res.status(404).json({
+                success: false,
+                message: 'Convênio não encontrado'
+            });
+        }
 
         return res.status(200).json({ 
             success: true, 

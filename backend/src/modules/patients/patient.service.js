@@ -5,6 +5,32 @@ const Evolution = require('./evolution.model.js');
 const Prescription = require('./prescription.model.js');
 const Appointment = require('../appointments/appointment.model.js');
 const PatientCharge = require('./patient-financial.model.js');
+const { CoberturaPacienteTiss } = require('../tiss/tiss.models.js');
+const { diaDaAgenda } = require('../appointments/appointment.horarios.js');
+
+async function anexarCoberturasDaPagina(patients, clinicaId, data = diaDaAgenda(new Date())) {
+    const pacientesDaClinica = patients.filter(paciente => String(paciente.clinicaId) === String(clinicaId));
+    if (!pacientesDaClinica.length) return;
+    const registros = await CoberturaPacienteTiss.find({
+        clinicaId, pacienteId: { $in: pacientesDaClinica.map(paciente => paciente._id) }, 'vigencia.inicio': { $lte: data }
+    }).select('pacienteId codigo convenioId plano vigencia validadeCarteira ativo')
+        .sort({ 'vigencia.inicio': -1, versao: -1 }).read('primary').lean();
+    const chaves = new Set();
+    const porPaciente = new Map();
+    for (const paciente of pacientesDaClinica) {
+        paciente.coberturasAtivas = [];
+        porPaciente.set(String(paciente._id), paciente.coberturasAtivas);
+    }
+    for (const registro of registros) {
+        const id = String(registro.pacienteId);
+        const chave = id + ':' + (registro.codigo ?? registro._id);
+        if (chaves.has(chave)) continue;
+        chaves.add(chave);
+        if (registro.ativo === false || registro.vigencia.fim && registro.vigencia.fim <= data ||
+            registro.validadeCarteira && registro.validadeCarteira < data) continue;
+        porPaciente.get(id)?.push({ convenioId: registro.convenioId ?? null, plano: registro.plano ?? null });
+    }
+}
 
 const resolveClinicalModel = (type) => {
     if (type === 'evolution') return Evolution;
@@ -113,6 +139,7 @@ class PatientService {
             .skip((page - 1) * limit)
             .limit(limit)
             .lean();
+        if (clinicaId && process.env.TISS_ENABLED === 'true') await anexarCoberturasDaPagina(patients, clinicaId);
 
         return {
             page,
@@ -298,10 +325,12 @@ class PatientService {
     }
 
     // --- MÉTODOS DE EVOLUÇÃO ---
-    async createEvolution(evolutionData, userId) {
+    async createEvolution(evolutionData, userId, clinicaId = null) {
         return await Evolution.create({
             patientId: evolutionData.patientId,
             belongsTo: userId,
+            ...(clinicaId ? { clinicaId } : {}),
+            ...(evolutionData.agendamentoId && { agendamentoId: evolutionData.agendamentoId }),
             diagnosis: evolutionData.diagnosis,
             evolutionText: evolutionData.evolutionText,
             conduct: evolutionData.conduct,
@@ -309,12 +338,24 @@ class PatientService {
         });
     }
 
-    async getEvolutions(patientId) {
-        return await Evolution.find({ patientId })
+    async getEvolutions(patientId, contextoConfirmacao) {
+        const consulta = Evolution.find({ patientId })
             .populate('belongsTo', 'name registroProf')
             .populate('canceledBy', 'name registroProf')
             .populate('signingRecord.recordedBy', 'name registroProf')
             .sort({ createdAt: -1 });
+        if (!contextoConfirmacao) return consulta;
+
+        const evolucoes = await consulta.select('+clinicaId');
+        return evolucoes.map(evolucao => {
+            const { clinicaId, ...dados } = evolucao.toJSON();
+            const autor = dados.belongsTo?._id ?? dados.belongsTo;
+            const assinadaEm = dados.signingRecord?.completedAt;
+            const podeConfirmarExecucao = String(clinicaId) === String(contextoConfirmacao.clinicaId) &&
+                String(autor) === String(contextoConfirmacao.executanteId) && dados.canceled !== true &&
+                dados.signingRecord?.completed === true && assinadaEm instanceof Date && Number.isFinite(assinadaEm.getTime());
+            return { ...dados, podeConfirmarExecucao };
+        });
     }
 
     // --- MÉTODOS DE PRESCRIÇÃO (RECEITAS) ---

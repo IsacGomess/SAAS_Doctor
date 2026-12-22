@@ -1,5 +1,13 @@
+const { cboProfissional } = require('./user.credenciais.js');
 const mongoose = require('mongoose');
 const bcrypt = require('bcrypt');
+const { horariosTrabalhoSchema } = require('./user.horarios.js');
+
+const faixaTrabalhoSchema = new mongoose.Schema({
+    diaSemana: { type: Number, required: true },
+    inicio: { type: String, required: true },
+    fim: { type: String, required: true }
+}, { _id: false });
 
 const userSchema = new mongoose.Schema({
     name:{ type: String, required: true },
@@ -10,6 +18,17 @@ const userSchema = new mongoose.Schema({
     conselhoProfissional: { type: String, default: null },
     conselhoUf: { type: String, default: null },
     numeroRegistroProfissional: { type: String, default: null },
+    cboTiss: { type: String, trim: true, validate: valor => valor == null || cboProfissional.safeParse(valor).success, default: null },
+    horariosTrabalho: {
+        type: [faixaTrabalhoSchema],
+        default: undefined,
+        validate: {
+            validator: faixas => horariosTrabalhoSchema.safeParse(
+                faixas?.map(({ diaSemana, inicio, fim }) => ({ diaSemana, inicio, fim })) ?? null
+            ).success,
+            message: 'Horários de trabalho inválidos.'
+        }
+    },
     valorParticularPadrao: { type: Number, min: 0, default: null },
     specialty:[{name:String,surgeon:String}],
     phone:{ type: String },

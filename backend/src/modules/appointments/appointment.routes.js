@@ -16,6 +16,9 @@ routes.use(csrfMiddleware.doubleCsrfProtection);
 // 2. Rotas limpas (o token já foi validado na linha de cima pelo .use)
 routes.post('/create', AppointmentController.create);
 routes.get('/list', AppointmentController.listByDate);
+routes.get('/profissionais', AppointmentController.listProfessionals);
+routes.get('/disponibilidade', AppointmentController.disponibilidade);
+routes.patch('/:id/reschedule', AppointmentController.reschedule);
 routes.patch('/:id/status', AppointmentController.updateStatus);
 
 module.exports = routes;

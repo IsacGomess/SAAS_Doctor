@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useOutletContext, useParams, useSearchParams } from 'react-router-dom';
 import {
   getPatientAttendanceList,
   getMedicalRecords,
@@ -10,10 +10,19 @@ import {
   createPrescription,
   cancelItem,
   signItem,
+  consultarAtendimentosClinicos,
 } from '../services/medicalRecordService';
 import { getSubscription } from '../../../services/billing';
+import { getPatientAge } from '../../../utils/patientBirthDate';
 import { createPortal } from 'react-dom';
 import ClinicalSignaturesModal from './ClinicalSignaturesModal';
+import { CadastrosPacienteTiss } from '../../tiss/CadastrosPacienteTiss';
+import { capacidadesTiss } from '../../tiss/tissApi';
+import { ConfirmarProcedimentos } from './ConfirmarProcedimentos';
+import { ResumoAtendimento } from './ResumoAtendimento';
+import { useConsultaTiss } from '../../tiss/useConsultaTiss';
+import { diaTiss } from '../../tiss/operacaoTiss';
+import { momentoBR, nomeAtendimento } from '../../tiss/selecaoTiss';
 
 const formatDate = (value) => {
   if (!value) return '-';
@@ -31,6 +40,11 @@ const formatCpf = (cpf = '') => {
   return digits.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4');
 };
 
+const formatPatientAge = (patient) => {
+  const age = getPatientAge(patient);
+  return age === null ? 'Não informado' : `${age} anos`;
+};
+
 const getProfessionalInfo = () => {
   const userName = localStorage.getItem('userName') || 'Profissional não identificado';
   const registroProf = localStorage.getItem('registroProf') || 'Não informado';
@@ -44,7 +58,26 @@ const getProfessionalInfo = () => {
 
 const MedicalRecordHistory = () => {
   const { patientId } = useParams();
+  const [parametros] = useSearchParams();
+  const [execucao, setExecucao] = useState(null);
+  const [mostrarConvenios, setMostrarConvenios] = useState(false);
+  const { contextoTiss } = useOutletContext() ?? {};
+  const capacidades = contextoTiss?.dados?.capacidades ?? [];
+  const podeGerirConvenios = capacidades.some(capacidade => [capacidadesTiss.configurar, capacidadesTiss.autorizar].includes(capacidade));
   const userRole = localStorage.getItem('role') || '';
+  const clinicoDaClinica = Boolean(localStorage.getItem('clinicaId') && localStorage.getItem('registroProf')?.trim() &&
+    userRole !== 'recepcionista');
+  const agendamentoDaAgenda = parametros.get('agendamento');
+  const [escolhaAtendimento, setEscolhaAtendimento] = useState(null);
+  const agendamentoId = escolhaAtendimento?.patientId === patientId && escolhaAtendimento.origem === agendamentoDaAgenda
+    ? escolhaAtendimento.id : agendamentoDaAgenda;
+  const [mostrarAtendimentos, setMostrarAtendimentos] = useState(false);
+  const consultarLista = useCallback(signal => consultarAtendimentosClinicos(patientId, undefined, signal), [patientId]);
+  const consultarAtendimento = useCallback(signal => consultarAtendimentosClinicos(patientId, agendamentoId, signal), [patientId, agendamentoId]);
+  const atendimentos = useConsultaTiss(consultarLista, clinicoDaClinica && mostrarAtendimentos);
+  const atendimento = useConsultaTiss(consultarAtendimento, clinicoDaClinica && Boolean(agendamentoId));
+  const selecionado = atendimento.dados;
+  const [erroEvolucao, setErroEvolucao] = useState('');
   const [subscriptionPlan, setSubscriptionPlan] = useState(null);
   const [activeTab, setActiveTab] = useState('evolution');
   const [patient, setPatient] = useState(null);
@@ -97,7 +130,7 @@ const MedicalRecordHistory = () => {
         const response = await getSubscription();
         if (!mounted) return;
         setSubscriptionPlan(response?.subscription?.plan || null);
-      } catch (err) {
+      } catch {
         if (!mounted) return;
         setSubscriptionPlan(null);
       }
@@ -123,7 +156,7 @@ const MedicalRecordHistory = () => {
           getPrescriptions(patientId),
         ]);
         const currentPatient = patients.find((item) => item._id === patientId);
-        setPatient(currentPatient || { name: 'Paciente não encontrado', cpf: '', age: 'Não informado' });
+        setPatient(currentPatient || { name: 'Paciente não encontrado', cpf: '' });
         setHistory({ evolutions, medicalRecords, prescriptions });
       } catch (err) {
         setError(err?.message || 'Erro ao carregar o histórico do paciente.');
@@ -179,20 +212,24 @@ const MedicalRecordHistory = () => {
 
   const handleSubmitEvolution = async (e) => {
     e.preventDefault();
+    const confirmarAposAssinar = e.nativeEvent.submitter?.value === 'assinar';
+    setErroEvolucao('');
     setSubmitting(true);
     try {
-      await createEvolution({
+      const resposta = await createEvolution({
         patientId,
+        ...(selecionado && { agendamentoId: selecionado.id }),
         diagnosis: { description: evolutionForm.diagnosis },
         evolutionText: evolutionForm.evolutionText,
         conduct: evolutionForm.conduct,
         patientRecommendations: evolutionForm.patientRecommendations,
       });
       setEvolutionForm({ diagnosis: '', evolutionText: '', conduct: '', patientRecommendations: '' });
-      setSelectedEvolutionId(null);
+      setSelectedEvolutionId(resposta.evolutions?._id ?? null);
+      if (confirmarAposAssinar && resposta.evolutions) openSignaturesModal('evolution', resposta.evolutions, selecionado);
       await refreshHistory();
     } catch (err) {
-      alert('Erro ao criar evolução: ' + (err?.message || 'Tente novamente'));
+      setErroEvolucao(err?.message || 'Não foi possível salvar a evolução. Tente novamente.');
     } finally {
       setSubmitting(false);
     }
@@ -250,11 +287,12 @@ const MedicalRecordHistory = () => {
     }, 250);
   };
 
-  const openSignaturesModal = (type, item) => {
+  const openSignaturesModal = (type, item, atendimentoDaEvolucao = null) => {
     setSignatureModal({
       open: true,
       type,
       item,
+      atendimento: atendimentoDaEvolucao,
     });
   };
 
@@ -298,9 +336,11 @@ const MedicalRecordHistory = () => {
         signingRecordForPrint: updatedItem?.signingRecord || null
       });
 
-      setTimeout(() => {
-        window.print();
-      }, 250);
+      if (signatureModal.atendimento && updatedItem.signingRecord?.completed) {
+        setExecucao({ evolucao: updatedItem, atendimento: signatureModal.atendimento, imprimir: true });
+      } else {
+        setTimeout(() => { window.print(); }, 250);
+      }
     } catch (err) {
       alert('Erro ao registrar assinaturas: ' + (err?.message || 'Tente novamente'));
     } finally {
@@ -330,7 +370,7 @@ const MedicalRecordHistory = () => {
         <div><strong>CPF:</strong> {formatCpf(patientData?.cpf || '')}</div>
       </div>
       <div className="doc-patient-row mt-1">
-        <div><strong>IDADE:</strong> {patientData?.idade || patientData?.age || 'Não informado'} anos</div>
+        <div><strong>IDADE:</strong> {formatPatientAge(patientData)}</div>
         <div><strong>DATA DO REGISTRO:</strong> {formatDate(createdAt)}</div>
       </div>
       <div className="doc-patient-row mt-1">
@@ -576,6 +616,37 @@ const MedicalRecordHistory = () => {
           <div ref={evolutionFormRef} className="card border-0 shadow-sm rounded-3 h-100">
             <div className="card-body p-4">
               <h5 className="fw-bold mb-4" style={{ color: '#1E6B65' }}>Registrar Nova Evolução</h5>
+              {clinicoDaClinica && <div className="mb-3">
+                {atendimento.carregando && <p role="status" className="small">Carregando atendimento vinculado…</p>}
+                {atendimento.erro && <p role="alert" className="small text-danger">Não foi possível vincular esse atendimento à evolução.
+                  <button type="button" className="btn btn-sm btn-link" onClick={atendimento.recarregar}>Tentar novamente</button>
+                </p>}
+                {selecionado && <ResumoAtendimento atendimento={selecionado} />}
+                {selecionado?.execucaoConfirmada && <p className="text-success small" role="status">
+                  A execução deste atendimento já foi confirmada.
+                  {selecionado.evolucaoConfirmadaId && <button type="button" className="btn btn-sm btn-link"
+                    onClick={() => setSelectedEvolutionId(selecionado.evolucaoConfirmadaId)}>
+                    Selecionar evolução da execução
+                  </button>}
+                </p>}
+                {agendamentoId && <button type="button" className="btn btn-sm btn-link px-0 me-3"
+                  onClick={() => setEscolhaAtendimento({ patientId, origem: agendamentoDaAgenda, id: null })}>Registrar sem vínculo com agenda</button>}
+                {!mostrarAtendimentos && <button type="button" className="btn btn-sm btn-outline-secondary"
+                  onClick={() => setMostrarAtendimentos(true)}>Selecionar atendimento da agenda</button>}
+                {atendimentos.carregando && <p role="status" className="small">Consultando atendimentos…</p>}
+                {atendimentos.erro && <p role="alert" className="small text-danger">Não foi possível consultar atendimentos.
+                  <button type="button" className="btn btn-sm btn-link" onClick={atendimentos.recarregar}>Tentar novamente</button>
+                </p>}
+                {atendimentos.dados && <label className="form-label w-100">Atendimento da agenda
+                  <select className="form-select" value={atendimentos.dados.some(item => item.id === agendamentoId) ? agendamentoId : ''}
+                    onChange={e => setEscolhaAtendimento({ patientId, origem: agendamentoDaAgenda, id: e.target.value || null })}>
+                    <option value="">Sem atendimento selecionado</option>
+                    {atendimentos.dados.map(item => <option key={item.id} value={item.id}>
+                      {momentoBR(item.horario)} · {nomeAtendimento(item.convenio)}
+                    </option>)}
+                  </select>
+                </label>}
+              </div>}
               <form onSubmit={handleSubmitEvolution}>
                 <div className="mb-3">
                   <label className="form-label text-muted small fw-bold">Diagnóstico</label>
@@ -625,9 +696,18 @@ const MedicalRecordHistory = () => {
                     />
                   </div>
                 </div>
-                <button type="submit" className="btn text-white px-4" style={{ backgroundColor: '#1E6B65' }} disabled={submitting}>
-                  {submitting ? 'Salvando...' : 'Salvar Evolução'}
-                </button>
+                {erroEvolucao && <p role="alert" className="text-danger mb-2">{erroEvolucao}</p>}
+                <div className="d-flex flex-wrap gap-2">
+                  {selecionado && !selecionado.convenio && !selecionado.execucaoConfirmada && selecionado.data <= diaTiss(new Date()) &&
+                    <button name="acao" value="assinar" type="submit" className="btn text-white px-4"
+                      style={{ backgroundColor: '#1E6B65' }} disabled={submitting}>
+                      {submitting ? 'Salvando...' : 'Salvar e assinar para confirmar execução'}
+                    </button>}
+                  <button type="submit" className="btn text-white px-4"
+                    style={{ backgroundColor: '#1E6B65' }} disabled={submitting}>
+                    {submitting ? 'Salvando...' : 'Salvar Evolução'}
+                  </button>
+                </div>
               </form>
             </div>
           </div>
@@ -644,6 +724,7 @@ const MedicalRecordHistory = () => {
                   {history.evolutions.map((item) => {
                     const isSelected = selectedEvolutionId === item._id;
                     const canceled = Boolean(item.canceled);
+                    const atendimentoDaEvolucao = !item.agendamentoId || item.agendamentoId === selecionado?.id ? selecionado : null;
                     return (
                       <div
                         key={item._id}
@@ -688,11 +769,16 @@ const MedicalRecordHistory = () => {
                               {item.signingRecord?.completed ? (
                                 <span className="d-inline-flex align-items-center px-2">{renderSigningStatus(item)}</span>
                               ) : (
-                                <button onClick={() => openSignaturesModal('evolution', item)} className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1">
+                                <button onClick={() => openSignaturesModal('evolution', item,
+                                  atendimentoDaEvolucao?.convenio ? null : atendimentoDaEvolucao)}
+                                  className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1">
                                   <i className="bi bi-pen"></i>
                                   Enviar Doc. Assinado
                                 </button>
                               )}
+                              {item.podeConfirmarExecucao === true && !atendimentoDaEvolucao?.convenio &&
+                                <button type="button" className="btn btn-sm btn-outline-secondary"
+                                  onClick={() => setExecucao({ evolucao: item, atendimento: atendimentoDaEvolucao })}>Confirmar procedimentos</button>}
                               <button onClick={() => handleCopyEvolution(item)} className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1">
                                 📋 Copiar
                               </button>
@@ -1474,6 +1560,8 @@ const MedicalRecordHistory = () => {
             <h2 className="fw-bold m-0" style={{ color: '#2C3E50' }}>Prontuário do Paciente</h2>
             <p className="text-muted m-0">Visualize a evolução, histórico clínico e prescrições do paciente.</p>
             <div className="d-flex flex-wrap gap-2 mt-3">
+              {podeGerirConvenios && patient?._id && <button type="button" className="btn btn-outline-secondary"
+                onClick={() => setMostrarConvenios(true)}>Convênios e autorizações</button>}
               <a
                 href="https://cremesp.org.br/?siteAcao=cid10"
                 target="_blank"
@@ -1530,7 +1618,7 @@ const MedicalRecordHistory = () => {
                 </div>
                 <div className="col-6 col-md-4 mb-3 mb-md-0">
                   <p className="mb-1 text-muted small text-uppercase" style={{ fontSize: '11px' }}>Idade</p>
-                  <h6 className="m-0 fw-bold">{patient?.idade || patient?.age || 'Não informado'} anos</h6>
+                  <h6 className="m-0 fw-bold">{formatPatientAge(patient)}</h6>
                 </div>
                 <div className="col-6 col-md-4 text-md-end">
                   <span className="badge bg-secondary py-2 px-3 text-wrap text-start">OBSERVAÇÕES: {patient?.observations || 'Nenhuma'}</span>
@@ -1566,6 +1654,12 @@ const MedicalRecordHistory = () => {
           </div>
         </div>
       </div>
+      {podeGerirConvenios && mostrarConvenios && patient?._id && <CadastrosPacienteTiss key={patient._id}
+        paciente={patient} capacidades={capacidades} fechar={() => setMostrarConvenios(false)} />}
+      {execucao && <ConfirmarProcedimentos key={execucao.evolucao._id} pacienteId={patientId} evolucao={execucao.evolucao}
+        atendimentoInicial={execucao.atendimento}
+        imprimir={execucao.imprimir ? () => window.print() : undefined}
+        aoConfirmar={atendimento.recarregar} fechar={() => setExecucao(null)} />}
     </div>
   );
 };

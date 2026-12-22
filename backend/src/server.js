@@ -45,6 +45,7 @@ const waitingLineRoutes = require('./modules/waiting-line/waiting-line.routes.js
 const appointmentRoutes = require('./modules/appointments/appointment.routes.js');
 const reportsRoutes = require('./modules/reports/report.routes.js');
 const billingRoutes = require('./modules/billing/billing.routes.js');
+const createTissRoutes = require('./modules/tiss/tiss.routes.js');
 const billingController = require('./modules/billing/billing.controller.js');
 const Subscription = require('./modules/billing/subscription.model.js');
 const ProcessedWebhookEvent = require('./modules/billing/processed-webhook-event.model.js');
@@ -52,14 +53,17 @@ const PORT = process.env.PORT || 3000;
 
 mongoose.connection.on('error', (err) => console.error('Erro de conexão com o MongoDB:', err)); // Adiciona um listener para erros de conexão do MongoDB
 
-async function startServer() {
+async function startServer({ clienteMongo } = {}) {
   try {
-    await mongoose.connect(process.env.MONGO_URI);
+    if (clienteMongo) mongoose.connection.setClient(clienteMongo);
+    else await mongoose.connect(process.env.MONGO_URI);
     await Promise.all([Subscription.init(), ProcessedWebhookEvent.init()]);
 
     console.log('Conectado ao MongoDB');
 
-    app.listen(PORT, () => {
+    const hostDeTeste = process.env.NODE_ENV === 'test' && process.env.HOST;
+    const endereco = hostDeTeste ? [Number(PORT), hostDeTeste] : [PORT];
+    app.listen(...endereco, () => {
       console.log(`Server is running on port ${PORT}`);
     });
   } catch (error) {
@@ -85,6 +89,7 @@ app.use('/api/waiting-line', waitingLineRoutes);
 app.use('/api/appointments', appointmentRoutes);
 app.use('/api/reports', reportsRoutes);
 app.use('/api/billing', billingRoutes);
+app.use('/api/tiss', createTissRoutes());
 app.get('/health', (req, res) => {
   res.status(200).json({
     status: 'ok'
@@ -109,4 +114,6 @@ app.use((err, req, res, next) => {
     message: 'Erro interno do servidor'
   });
 });
-startServer();
+if (require.main === module) startServer();
+
+module.exports = { startServer };

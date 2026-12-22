@@ -1,10 +1,13 @@
 import api from "../../../services/api";
 import { useState, useEffect, Fragment } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../../../hooks/useAuth";
 import { createWaitingLineEntry, getWaitingLine } from "../../../features/waiting-line/services/waitingLineService";
 import { getSubscription } from "../../../services/billing";
+import { CadastrosPacienteTiss } from "../../tiss/CadastrosPacienteTiss";
+import { useCapacidadesTiss } from "../../tiss/operacaoTiss";
+import { capacidadesTiss } from "../../tiss/tissApi";
 import "./Patients.css";
 
 const getCurrentMonthKey = () => {
@@ -44,6 +47,9 @@ const MONTH_OPTIONS_PT = [
 export const Patients = () => {
   const auth = useAuth();
   const navigate = useNavigate();
+  const capacidades = useCapacidadesTiss();
+  const podeGerirConvenio = capacidades.some(capacidade => [capacidadesTiss.configurar, capacidadesTiss.autorizar].includes(capacidade));
+  const [pacienteTiss, setPacienteTiss] = useState(useLocation().state?.pacienteTiss ?? null);
   const [patients, setPatients] = useState([]);
   const [pagination, setPagination] = useState({ page: 1, limit: 20, total: 0, totalPages: 1 });
   const [loading, setLoading] = useState(true);
@@ -185,13 +191,11 @@ export const Patients = () => {
   }, [selectedMonth, expandedPatientId]);
 
   const getConvenioLabel = (paciente) => {
-    if (!paciente?.convenioId) return "Particular";
-
     const convenio = convenios.find(
       (c) => c._id === paciente.convenioId || c._id === paciente.convenioId?._id
     );
 
-    return convenio?.nome || "Particular";
+    return convenio?.nome || "Convênio indisponível";
   };
 
   const handleEditPatient = (paciente) => {
@@ -260,7 +264,10 @@ export const Patients = () => {
     };
 
     try {
-      await api.post("/api/patients/register-patient", newPatient);
+      const { data } = await api.post("/api/patients/register-patient", newPatient);
+      if (podeGerirConvenio && e.nativeEvent.submitter?.value === "convenios" && data.patient) {
+        setPacienteTiss(data.patient);
+      }
       setFormSuccess("✅ Paciente cadastrado com sucesso!");
       setShowForm(false);
       setName("");
@@ -514,8 +521,8 @@ export const Patients = () => {
                   />
                 </div>
                 <div className="col-12 col-md-4">
-                  <label className="form-label text-muted small fw-bold">Plano de Saúde</label>
-                  <select
+                  <label htmlFor="patient-plan-default" className="form-label text-muted small fw-bold">{podeGerirConvenio ? "Plano padrão" : "Plano de Saúde"}</label>
+                  <select id="patient-plan-default"
                     className="form-select"
                     value={selectedConvenioId}
                     onChange={(e) => setSelectedConvenioId(e.target.value)}
@@ -527,13 +534,20 @@ export const Patients = () => {
                   </select>
                 </div>
               </div>
-              <div className="d-flex gap-2 justify-content-end mt-4">
+              {podeGerirConvenio && <div className="mt-3 border-top pt-3">
+                <strong className="d-block small">Convênios e carteirinhas</strong>
+                <small className="text-muted">Salve o paciente para incluir coberturas, validades e autorizações neste cadastro.</small>
+              </div>}
+              <div className="d-flex flex-wrap gap-2 justify-content-end mt-4">
                 <button type="button" className="btn btn-light px-3" onClick={() => setShowForm(false)}>
                   Cancelar
                 </button>
                 <button type="submit" className="btn text-white px-4 patients-primary-btn">
                   Salvar Cadastro
                 </button>
+                {podeGerirConvenio && <button type="submit" value="convenios" className="btn btn-outline-secondary">
+                  Salvar e configurar convênios
+                </button>}
               </div>
             </form>
           </div>
@@ -611,7 +625,10 @@ export const Patients = () => {
                               <>
                                 <div className="fw-bold text-dark">{paciente.name}</div>
                                 <small className="text-muted d-block">
-                                  Plano: {getConvenioLabel(paciente)}
+                                  {paciente.coberturasAtivas?.length
+                                    ? 'Coberturas ativas: ' + [...new Set(paciente.coberturasAtivas.map(({ convenioId, plano }) =>
+                                      [convenios.find(convenio => convenio._id === convenioId)?.nome, plano].filter(Boolean).join(' — ') || 'Convênio TISS'))].join(' · ')
+                                    : paciente.convenioId ? 'Plano cadastrado: ' + getConvenioLabel(paciente) : 'Sem plano cadastrado'}
                                 </small>
                               </>
                             )}
@@ -689,6 +706,8 @@ export const Patients = () => {
                               </div>
                             ) : (
                               <div className="d-flex flex-wrap justify-content-end gap-2">
+                                {podeGerirConvenio && <button type="button" className="btn btn-sm btn-outline-secondary"
+                                  onClick={() => setPacienteTiss(paciente)}>Convênios e autorizações</button>}
                                 <button
                                   type="button"
                                   className="btn btn-sm btn-outline-secondary"
@@ -1071,6 +1090,8 @@ export const Patients = () => {
           </div>
         </div>
       )}
+      {podeGerirConvenio && pacienteTiss && <CadastrosPacienteTiss key={pacienteTiss._id} paciente={pacienteTiss}
+        capacidades={capacidades} fechar={() => setPacienteTiss(null)} />}
     </div>
   );
 };

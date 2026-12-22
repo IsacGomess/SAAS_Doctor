@@ -5,6 +5,8 @@ const authMiddleware = require('../../middlewares/auth.js');
 const requireActiveSubscription = require('../../middlewares/requireActiveSubscription.js');
 const csrfMiddleware = require('../../middlewares/csrf.js');
 const limiter = require('../../middlewares/rate-limit.js');
+const registrarExecucao = require('./execucao.routes.js');
+const contextoAtendimento = require('./execucao.contexto.js');
 
 // Middleware de autenticação para todas as rotas
 routes.use(authMiddleware.authenticateToken);
@@ -25,6 +27,9 @@ routes.patch('/:patientId', patientController.updatePatient);
 routes.post('/create-medical-record', patientController.medicalRecord);
 routes.get('/:patientId/get-medical-records', patientController.getMedicalRecords);
 routes.post('/create-evolution', patientController.evolution);
+routes.get('/:patientId/atendimentos', contextoAtendimento);
+routes.get('/:patientId/evolutions/:evolucaoId/execucao', registrarExecucao);
+routes.post('/:patientId/evolutions/:evolucaoId/execucao', registrarExecucao);
 routes.get('/:patientId/get-evolutions', patientController.getEvolutions);
 routes.post('/create-prescription', patientController.prescription);
 routes.get('/:patientId/get-prescriptions', patientController.getPrescriptions);

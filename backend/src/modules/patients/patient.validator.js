@@ -83,6 +83,7 @@ const medicalRecordSchema = z.object({
 
 const evolutionSchema = z.object({
   patientId: objectIdSchema,
+  agendamentoId: objectIdSchema.optional(),
   diagnosis: diagnosisSchema.optional(),
   evolutionText: z.string().trim().max(15000, 'Evolução muito longa').optional(),
   conduct: z.string().trim().max(10000, 'Conduta muito longa').optional(),

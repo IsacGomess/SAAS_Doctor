@@ -1,0 +1,35 @@
+.tiss-opcoes-procedimento {
+  margin: 0;
+  padding: 0;
+  max-height: 14rem;
+  overflow: auto;
+  border: 1px solid var(--tiss-border, #dbe8e5);
+  border-radius: .5rem;
+  list-style: none;
+  background: var(--tiss-panel, #fff);
+}
+
+.tiss-opcoes-procedimento button {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .15rem .75rem;
+  width: 100%;
+  min-height: 44px;
+  padding: .5rem .7rem;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.tiss-opcoes-procedimento li + li { border-top: 1px solid var(--tiss-border, #dbe8e5); }
+.tiss-opcoes-procedimento button[aria-selected="true"],
+.tiss-opcoes-procedimento button:hover { background: var(--tiss-quiet, #f5faf8); box-shadow: inset .2rem 0 var(--tiss-action, #0b6c61); }
+.tiss-opcoes-procedimento small { color: var(--tiss-muted, #516866); font-variant-numeric: tabular-nums; }
+.tiss-procedimento-erro { color: var(--tiss-rose, #8a332c); }
+.tiss-repetir-busca { justify-self: start; min-height: 44px; }

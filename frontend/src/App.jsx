@@ -23,6 +23,7 @@ const Patients = lazy(() =>
 const MedicalRecordHistory = lazy(() => import('./features/medical-record/components/MedicalRecordHistory'));
 const ClinicSchedule = lazy(() => import('./features/clinic/pages/clinicSchedule'));
 const ReportsPage = lazy(() => import('./features/reports/pages/reportPage'));
+const FaturamentoTiss = lazy(() => import('./features/tiss/FaturamentoTiss'));
 const TermsOfUsePage = lazy(() => import('./features/legal/pages/TermsOfUsePage'));
 const PrivacyPolicyPage = lazy(() => import('./features/legal/pages/PrivacyPolicyPage'));
 const Plans = lazy(() => import('./features/billing/Plans'));
@@ -125,6 +126,7 @@ function App() {
               <Route path="waiting-line" element={<WaitingLine />} />
               <Route path="clinic-schedule" element={<ClinicSchedule />} />
               <Route path="reports" element={<ReportsPage />} />
+              <Route path="faturamento-tiss" element={<FaturamentoTiss />} />
           </Route>
 
           <Route path="/planos" element={<PrivateRoute><Plans /></PrivateRoute>} />
