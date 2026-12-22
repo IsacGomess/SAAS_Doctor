@@ -6,6 +6,10 @@ const { join } = require('node:path');
 const { ErroTiss } = require('./tiss.service.js');
 const manifesto = require('./tiss.xsd.json');
 
+const xmllint = process.env.RENDER === 'true'
+  ? join(__dirname, '../../../.render-bin/xmllint')
+  : 'xmllint';
+
 const LIMITE_XML = 4 * 1024 * 1024;
 
 function falhaXsd() {
@@ -14,7 +18,7 @@ function falhaXsd() {
 
 function validarBytes(bytes, xsd) {
   return new Promise((resolve, reject) => {
-    const child = execFile('xmllint', ['--nonet', '--noout', '--schema', xsd, '-'], {
+    const child = execFile(xmllint, ['--nonet', '--noout', '--schema', xsd, '-'], {
       env: { PATH: process.env.PATH }, timeout: 5000, maxBuffer: 16 * 1024
     }, error => {
       if (!error) return resolve();

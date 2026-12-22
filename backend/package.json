@@ -7,6 +7,7 @@
     "node": ">=22"
   },
   "scripts": {
+    "postinstall": "node -e \"if (process.env.RENDER === 'true') require('node:child_process').execFileSync('bash', ['scripts/render-xmllint.sh'], {stdio:'inherit'})\"",
     "start": "node src/server.js",
     "dev": "node --watch src/dev.js",
     "test": "node --test"
